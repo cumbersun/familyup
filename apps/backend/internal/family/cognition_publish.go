@@ -164,7 +164,10 @@ func verifyCognitionMapping(ctx context.Context, tx *sql.Tx, familyID string, pr
 		}
 		var stillEffective bool
 		err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS (SELECT FROM familyup.effective_growth_events WHERE family_id = $1 AND id = $2)
+			SELECT EXISTS (
+				SELECT FROM familyup.effective_growth_events e WHERE e.family_id = $1 AND e.id = $2
+				AND NOT EXISTS (SELECT FROM familyup.cognition_suppressed_events s WHERE s.family_id = e.family_id AND s.event_id = e.id)
+			)
 		`, familyID, old.EventID).Scan(&stillEffective)
 		if err != nil {
 			return err

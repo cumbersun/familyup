@@ -72,6 +72,9 @@ func effectivePublishedBlocks(published, current []cognitionBlock) []cognitionBl
 	}
 	result := make([]cognitionBlock, 0, len(published))
 	for _, block := range published {
+		if strings.HasPrefix(block.Kind, "correction_") {
+			continue
+		}
 		refs := currentRefs[block.ID]
 		var effective []cognitionSource
 		for _, ref := range block.Sources {
@@ -81,6 +84,11 @@ func effectivePublishedBlocks(published, current []cognitionBlock) []cognitionBl
 		}
 		if len(effective) != 0 {
 			block.Sources = effective
+			result = append(result, block)
+		}
+	}
+	for _, block := range current {
+		if strings.HasPrefix(block.Kind, "correction_") {
 			result = append(result, block)
 		}
 	}
@@ -118,6 +126,17 @@ func buildCognition(ctx context.Context, tx *sql.Tx, familyID string) (cognition
 				) src
 			) refs ON refs.items IS NOT NULL
 			WHERE e.family_id = f.id AND original.possible_duplicate_of IS NULL
+			  AND NOT EXISTS (SELECT FROM familyup.cognition_suppressed_events suppressed
+			                  WHERE suppressed.family_id = e.family_id AND suppressed.event_id = e.id)
+			UNION ALL
+			SELECT c.source_id, r.saved_at, jsonb_build_object(
+				'id', c.source_id, 'eventId', c.source_id, 'kind', 'correction_' || c.kind, 'text', r.body,
+				'domains', '[]'::jsonb, 'sources', jsonb_build_array(jsonb_build_object('id', s.id, 'revision', r.revision))
+			)
+			FROM familyup.cognition_corrections c
+			JOIN familyup.sources s ON s.family_id = c.family_id AND s.id = c.source_id AND s.status = 'active'
+			JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
+			WHERE c.family_id = f.id AND c.active
 		) block ON true
 		WHERE f.id = $1 AND f.status = 'active'
 		GROUP BY f.id
@@ -151,6 +170,10 @@ func renderCognition(blocks []cognitionBlock) string {
 			doc.WriteString("- 家长报告的实践：")
 		case "feedback":
 			doc.WriteString("- 家长报告的反馈：")
+		case "correction_fact":
+			doc.WriteString("- 家长更正的事实报告：")
+		case "correction_interpretation":
+			doc.WriteString("- 家长补充的解释：")
 		default:
 			doc.WriteString("- 家长报告的观察：")
 		}
