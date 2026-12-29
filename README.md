@@ -79,6 +79,10 @@ go run ./cmd/migrate status
 
 `docker compose down` 停止服务并保留数据卷。复用同一数据卷时，需要沿用初始化时的密码。请通过本地环境保存配置。需要从空库重建时，可使用另一个 Compose 项目名和空闲端口。
 
+### 模型适配与探测
+
+后端模型适配器支持通过服务端环境变量 `FAMILYUP_LLM_PROVIDER` 在 `mock`（默认，本地模拟）和 `nvidia`（NVIDIA NIM OpenAI 兼容接口）间切换。`NVIDIA_API_KEY` 仅配置在服务端，客户端不持有模型密钥。可通过 `NVIDIA_MODEL`（默认候选 `meta/llama-3.3-70b-instruct`）与 `FAMILYUP_LLM_TIMEOUT`（默认 `30s`）调整参数，并在 `apps/backend` 中运行 `go run ./cmd/llmprobe` 输出脱敏探测结果（显式标明 `simulated`）。
+
 ## 当前状态
 
 - 已确认技术基线：Go + React + TypeScript + PostgreSQL；模块化单体及同代码库 Worker。
