@@ -56,6 +56,10 @@ go build -o /tmp/familyup-worker ./cmd/worker
 3. 打开 App 后应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
 4. 将设备、系统版本和上述实际结果反馈到 [#1](https://github.com/cumbersun/familyup/issues/1)。
 
+## 本地全量检查
+
+在仓库根目录安装两份 npm 依赖后，运行 `npm run check:local`。需要 Bash、Go 1.25+、Docker Compose 和 OpenSSL。命令先运行移动端类型检查和 Android/iOS 导出，再构建 Go 命令、初始化独立 PostgreSQL 测试库并运行 Go 测试。临时库使用本机动态端口，入口退出时清理。本地开发数据库可按下面的说明独立运行。
+
 ## 本地 PostgreSQL
 
 在 `apps/backend` 中运行以下命令。需要 Docker Compose 和 OpenSSL。命令为本地开发生成密码，并启动仅绑定到本机的 PostgreSQL 16。

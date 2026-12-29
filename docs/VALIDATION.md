@@ -172,6 +172,8 @@ App 骨架使用 Expo 56.0.24、React 19.2.3、React Native 0.85.3、TypeScript 
 
 从仓库根目录执行 `npm ci`、`npm ci --prefix apps/mobile` 和 `npm run verify`。CI 使用相同入口，检查根目录及 App 类型、仓库 lint、门禁回归和 Babel 转换，并通过 Metro 导出 Android 和 iOS bundle。设备验收步骤见 [README](../README.md#app-手动验收)。
 
+本地跨端检查使用 `npm run check:local`。它复用上述门禁，另执行 Go 构建、真实 PostgreSQL 测试库迁移和 Go 测试。测试库使用本机动态端口和独立 Compose 项目，入口退出时会清理本次数据库资源。
+
 ### 治理范围
 
 | 风险 | 首次实现时的治理 |
