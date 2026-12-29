@@ -149,6 +149,10 @@ const effectiveSourceFilter = `
 `
 
 func readSource(row *sql.Row) (sourceRecord, error) {
+	return scanSource(row)
+}
+
+func scanSource(row interface{ Scan(...any) error }) (sourceRecord, error) {
 	var record sourceRecord
 	err := row.Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text,
 		&record.OccurredFrom, &record.OccurredTo, &record.SavedAt)

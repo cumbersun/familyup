@@ -1,12 +1,14 @@
 package family
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
@@ -262,9 +264,13 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider) sourceAction {
 		}
 
 		profile, err := readProfile(ctx, tx, userID)
-		var history []llm.Message
-		if err == nil {
+		eligible := profile.Profile != nil && profile.Profile.PersonalizedGuidanceAllowed
+		var history, contextBlocks []advisorContextBlock
+		if err == nil && eligible && provider != nil && provider.Simulated() {
 			history, err = advisorHistory(r, tx, familyID, id)
+			if err == nil {
+				contextBlocks, err = advisorContext(ctx, tx, familyID, record, history)
+			}
 		}
 		if err == nil {
 			err = tx.QueryRowContext(ctx, `
@@ -277,13 +283,32 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider) sourceAction {
 			return
 		}
 
-		eligible := profile.Profile != nil && profile.Profile.PersonalizedGuidanceAllowed
+		modelMessages, contextRefs := advisorModelInput(contextBlocks, history)
+		refs := append(contextRefs, SourceRef{SourceID: id, Revision: record.Revision})
+		check := CommitCheck{FamilyID: familyID, ExpectedEpoch: &epoch, Sources: refs}
 		result := safetyResult{State: "failed", Code: "safety_unavailable", Revision: record.Revision}
 		if provider != nil && provider.Simulated() {
 			if !eligible {
 				record.Entry = "diary"
 			}
-			result = prototypeSafety(ctx, provider, record, history...)
+			if err := CommitWithCheck(ctx, db, check, func(tx *sql.Tx) error {
+				return checkAdvisorConsent(ctx, tx, userID)
+			}); err != nil {
+				if errors.Is(err, ErrFamilyInactive) || errors.Is(err, ErrStaleEpoch) || errors.Is(err, ErrStaleSource) {
+					profileError(w, r, http.StatusConflict, "source_changed")
+				} else {
+					profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+				}
+				return
+			}
+			result = prototypeSafety(ctx, provider, record, modelMessages...)
+			if result.Reply != "" {
+				for _, block := range contextBlocks {
+					for _, source := range block.Sources {
+						result.ContextSources = append(result.ContextSources, cognitionSource{ID: source.SourceID, Revision: source.Revision})
+					}
+				}
+			}
 			if !eligible && result.Code == "" {
 				result.Code = "age_scope"
 			}
@@ -295,16 +320,9 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider) sourceAction {
 		}
 		encoded, err := json.Marshal(result)
 		if err == nil {
-			err = CommitWithCheck(ctx, db, CommitCheck{
-				FamilyID: familyID, ExpectedEpoch: &epoch,
-				Sources: []SourceRef{{SourceID: id, Revision: record.Revision}},
-			}, func(tx *sql.Tx) error {
-				profile, err := readProfile(ctx, tx, userID)
-				if err != nil {
+			err = CommitWithCheck(ctx, db, check, func(tx *sql.Tx) error {
+				if err := checkAdvisorConsent(ctx, tx, userID); err != nil {
 					return err
-				}
-				if !profile.ConsentGranted || profile.Profile == nil {
-					return ErrFamilyInactive
 				}
 				var updated int64
 				return tx.QueryRowContext(ctx, `
@@ -333,29 +351,53 @@ func writeAdvisor(w http.ResponseWriter, r *http.Request, tx *sql.Tx, result any
 	httpx.WriteJsonCtx(r.Context(), w, http.StatusOK, result)
 }
 
-func advisorHistory(r *http.Request, tx *sql.Tx, familyID, id string) ([]llm.Message, error) {
+func advisorHistory(r *http.Request, tx *sql.Tx, familyID, id string) ([]advisorContextBlock, error) {
 	rows, err := tx.QueryContext(r.Context(), `
-		SELECT left(r.body, 1500)
+		SELECT r.body, s.id, r.revision
 		FROM familyup.advisor_messages current_message
 		JOIN familyup.advisor_messages m ON m.family_id = current_message.family_id
 		  AND m.conversation_id = current_message.conversation_id AND m.position < current_message.position
 		JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
 		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
 		WHERE current_message.family_id = $1 AND current_message.source_id = $2
+		AND char_length(r.body) <= 1500
+		AND NOT EXISTS (
+			SELECT FROM familyup.invalidations inv WHERE inv.family_id = s.family_id AND inv.target_kind = 'source'
+			AND inv.target_id = s.id AND (inv.target_revision IS NULL OR inv.target_revision = r.revision)
+		)
+		`+advisorCorrectionFilter+`
 		ORDER BY m.position DESC LIMIT 8
 	`, familyID, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var history []llm.Message
+	var history []advisorContextBlock
+	remaining := 3600
 	for rows.Next() {
-		message := llm.Message{Role: llm.RoleUser}
-		if err := rows.Scan(&message.Content); err != nil {
+		var block advisorContextBlock
+		var ref SourceRef
+		if err := rows.Scan(&block.Text, &ref.SourceID, &ref.Revision); err != nil {
 			return nil, err
 		}
-		history = append(history, message)
+		cost := utf8.RuneCountInString(block.Text)
+		if cost <= remaining {
+			block.Sources = []SourceRef{ref}
+			history = append(history, block)
+			remaining -= cost
+		}
 	}
 	slices.Reverse(history)
 	return history, rows.Err()
+}
+
+func checkAdvisorConsent(ctx context.Context, tx *sql.Tx, userID string) error {
+	profile, err := readProfile(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if !profile.ConsentGranted || profile.Profile == nil {
+		return ErrFamilyInactive
+	}
+	return nil
 }

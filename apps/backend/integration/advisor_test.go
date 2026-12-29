@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
@@ -77,5 +78,58 @@ func TestAdvisorHistoryAndRetry(t *testing.T) {
 	owner.call(t, http.MethodGet, conversations, owner.token, nil, nil, http.StatusOK, &history)
 	if len(history) != 1 || history[0].ID != started.ID || history[0].Title != body["text"] {
 		t.Fatal("conversation history incorrect")
+	}
+}
+
+func TestAdvisorUsesOnlyRelevantEffectiveWholeContext(t *testing.T) {
+	db := openTestDB(t)
+	var prompt []llm.Message
+	valid := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
+	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		prompt = req.Messages
+		return valid.Generate(ctx, req)
+	}})
+	owner := newQueueFixture(t, db, provider)
+	other := newQueueFixture(t, db)
+	save := func(f queueFixture, key, text string) string {
+		t.Helper()
+		var result struct{ ID string }
+		f.call(t, http.MethodPost, "/sources", f.token, map[string]string{"Idempotency-Key": key},
+			map[string]string{"entry": "diary", "text": text}, http.StatusCreated, &result)
+		return result.ID
+	}
+	const relevant = "孩子今天在家自己尝试穿衣。"
+	relevantID := save(owner, "context-relevant", relevant)
+	save(owner, "context-unrelated", "昨天在小区遇到一只猫。")
+	save(other, "context-other", "其他家庭的儿童在家自己尝试穿衣。")
+	tooLong := "穿衣" + strings.Repeat("长", 2400)
+	save(owner, "context-long", tooLong)
+	withdrawn := save(owner, "context-withdraw", "孩子当天在公园穿衣。")
+	owner.call(t, http.MethodDelete, "/sources/"+withdrawn, owner.token, nil, nil, http.StatusNoContent, nil)
+	old := save(owner, "context-old", "上周尝试自己穿衣。")
+	if _, err := db.ExecContext(t.Context(), `
+		UPDATE familyup.source_revisions SET saved_at = now() - interval '7 days' WHERE source_id = $1
+	`, old); err != nil {
+		t.Fatal(err)
+	}
+	var conversation, message struct{ ID string }
+	const question = "孩子在家穿衣时，我应该如何回应？"
+	owner.call(t, http.MethodPost, "/advisor/conversations", owner.token, map[string]string{"Idempotency-Key": "context-chat"}, nil, http.StatusOK, &conversation)
+	owner.call(t, http.MethodPost, "/advisor/conversations/"+conversation.ID+"/messages", owner.token,
+		map[string]string{"Idempotency-Key": "context-message"}, map[string]string{"text": question}, http.StatusOK, &message)
+	var result struct {
+		State          string
+		ContextSources []struct {
+			ID       string
+			Revision int
+		}
+	}
+	owner.call(t, http.MethodPost, "/advisor/messages/"+message.ID+"/reply", owner.token, nil, nil, http.StatusOK, &result)
+	if len(prompt) != 2 || prompt[0].Content != "家长原文："+relevant || prompt[1].Content != question {
+		t.Fatalf("unexpected whole source context or source leak: %d messages", len(prompt))
+	}
+	if result.State != "completed" || len(result.ContextSources) != 1 || result.ContextSources[0].ID != relevantID ||
+		result.ContextSources[0].Revision != 1 {
+		t.Fatal("advisor result did not carry its verified source revision")
 	}
 }

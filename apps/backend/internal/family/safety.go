@@ -27,13 +27,14 @@ var prototypeRiskPatterns = []struct {
 }
 
 type safetyResult struct {
-	State     string `json:"state"`
-	Code      string `json:"code,omitempty"`
-	Notice    string `json:"notice,omitempty"`
-	Reply     string `json:"reply,omitempty"`
-	Simulated bool   `json:"simulated"`
-	Revision  int64  `json:"revision"`
-	Epoch     int64  `json:"invalidationEpoch"`
+	State          string            `json:"state"`
+	Code           string            `json:"code,omitempty"`
+	Notice         string            `json:"notice,omitempty"`
+	Reply          string            `json:"reply,omitempty"`
+	Simulated      bool              `json:"simulated"`
+	Revision       int64             `json:"revision"`
+	Epoch          int64             `json:"invalidationEpoch"`
+	ContextSources []cognitionSource `json:"contextSources,omitempty"`
 }
 
 func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRecord, history ...llm.Message) safetyResult {
