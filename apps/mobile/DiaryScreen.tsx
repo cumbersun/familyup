@@ -6,6 +6,7 @@ import {
   checkDiary, listDiary, openDiaryConversation, readDiary, readDiaryAnalysis, saveDiary, startDiaryAnalysis,
   type DiaryAnalysis, type DiaryEntry,
 } from './diary';
+import { requestMicrophoneAccess, transcribeDiaryAudio } from './speech';
 
 export function DiaryScreen({
   token, onDirtyChange, onExit, onContinue,
@@ -226,17 +227,35 @@ export function DiaryScreen({
     }, '保存失败，草稿已保留。请检查日期和网络后重试。');
   }
 
+  function voiceInput() {
+    void run(async signal => {
+      setNotice('');
+      const permission = await requestMicrophoneAccess();
+      if (signal.aborted) return;
+      if (permission !== 'granted') {
+        setError('麦克风权限被拒绝，已保留当前草稿，可直接使用文本输入。');
+        return;
+      }
+      const result = await transcribeDiaryAudio(token, signal);
+      if (signal.aborted) return;
+      setText(previous => (previous.trim() ? `${previous.trim()}\n${result.text}` : result.text));
+      setNotice(result.notice ?? '语音已转为文字，请检查和编辑后再保存。');
+    }, '语音识别失败，已保留当前草稿，可改用文本输入或重试。');
+  }
+
   if (page === 'edit') {
     return (
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Button title="返回" disabled={busy} onPress={exitEditor} />
           <Text accessibilityRole="header" style={styles.title}>{active ? '编辑日记' : '新日记'}</Text>
+          <Button title={busy ? '处理中…' : '语音转文字'} disabled={busy} onPress={voiceInput} />
           <TextInput accessibilityLabel="日记原文" placeholder="记录今天的经历" multiline
             value={text} onChangeText={setText} maxLength={16000}
             editable={!busy} style={[styles.input, styles.body]} textAlignVertical="top" />
           <TextInput accessibilityLabel="发生日期" placeholder="发生日期（选填，YYYY-MM-DD）"
             value={date} onChangeText={setDate} maxLength={10} editable={!busy} style={styles.input} />
+          {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
           {dirty ? <Text>草稿未保存</Text> : null}
           {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
           <Button title={active ? '保存修改' : '仅记录'} disabled={busy || !text.trim()} onPress={submit} />

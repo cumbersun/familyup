@@ -10,6 +10,7 @@ import (
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
 	"github.com/cumbersun/familyup/apps/backend/internal/family"
+	"github.com/cumbersun/familyup/apps/backend/internal/stt"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -49,6 +50,11 @@ func main() {
 		provider := family.PrototypeProvider(strings.ToLower(strings.TrimSpace(os.Getenv("FAMILYUP_LLM_PROVIDER"))))
 		server.AddRoutes(family.SafetyRoutes(db, sessions, provider))
 		server.AddRoutes(family.AdvisorRoutes(db, sessions, provider))
+		var sttProvider stt.Provider
+		if sttCfg, err := stt.ConfigFromEnv(); err == nil {
+			sttProvider, _ = stt.New(sttCfg)
+		}
+		server.AddRoutes(family.SpeechRoutes(db, sessions, sttProvider))
 	}
 	log.Printf("API listening on %s:%d", *host, *port)
 	server.Start()
