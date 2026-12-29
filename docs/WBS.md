@@ -49,7 +49,7 @@
 | [#1](https://github.com/cumbersun/familyup/issues/1) | 1.1 | React Native + Expo + TypeScript、go-zero API 与 Worker 骨架 | — | 1 | 按启动说明从干净目录运行，用户手动确认 App 显示 API 健康状态，Worker 可退出 |
 | [#2](https://github.com/cumbersun/familyup/issues/2) | 1.2 | PostgreSQL 迁移与配置 | 1.1 | 1 | 空库迁移、回退、重建成功，配置示例无密钥 |
 | [#3](https://github.com/cumbersun/familyup/issues/3) | 1.3 | 本地检查入口与测试夹具 | 1.2 | 1 | 一条命令执行类型检查、构建、Go 测试及独立测试库初始化 |
-| [#4](https://github.com/cumbersun/familyup/issues/4) | 1.4 | 移动端页面框架 | 1.1 | 1 | 顾问默认打开，日记、我的可切换，用户手动验证安全区、键盘、返回、空态与错误态 |
+| [#4](https://github.com/cumbersun/familyup/issues/4) | 1.4 | 移动端页面框架 | 1.1 | 1 | 顾问默认打开，日记、我的可切换，在目标设备或模拟器验证安全区、键盘、返回、空态与错误态 |
 
 ### 2 家庭空间
 

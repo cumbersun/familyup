@@ -52,7 +52,7 @@ V3a 为真实内测前的离线检查；真实家庭阶段仍遵循 PRD 的先�
 
 ## 3. V1 技术可靠性
 
-前期 App 界面和交互由用户在真机或模拟器上手动验收，不采用 UI 自动化。Agent 提供操作步骤和预期结果，依据用户反馈记录结果。反馈前标记 not-run（待用户验证），其他检查独立报告。
+当前迭代由验证 Subagent 执行测试，包括可用真机或模拟器上的 App 界面和交互。按场景记录实际证据，设备不可用时注明阻塞。已约定的用户设备复核单独汇总，以用户反馈为准。
 
 | 指标/场景 | 建议通过条件 | 追溯 |
 |---|---|---|
@@ -191,9 +191,9 @@ Hooks 插件 7.1.1 中 `component-hook-factories` 已弃用且不执行检查。
 
 ### 设备测量
 
-前期遵循移动端手动验收。设备检查目前均为 **NOT RUN**。使用虚构家庭数据，记录设备、系统、构建、数据量、操作、重复次数和原始证据，同条件比较。React Native DevTools 的 React Profiler 用于定位提交与渲染边界，Hermes 分析用于定位 JS 热点，Android Perfetto 和 iOS Instruments 用于观察 Release 的帧、线程与资源。功能 E2E 若后续采用，可复用操作序列，性能证据独立采集。见 [React Native 性能指南](https://reactnative.dev/docs/performance)。
+设备测量由验证 Subagent 运行并按实际环境记录。使用虚构家庭数据，记录设备、系统、构建、数据量、操作、重复次数和原始证据，同条件比较。React Native DevTools 的 React Profiler 用于定位提交与渲染边界，Hermes 分析用于定位 JS 热点，Android Perfetto 和 iOS Instruments 用于观察 Release 的帧、线程与资源。功能 E2E 若后续采用，可复用操作序列，性能证据独立采集。见 [React Native 性能指南](https://reactnative.dev/docs/performance)。
 
-| 触发变更 | Release 手动场景与证据 |
+| 触发变更 | Release 设备场景与证据 |
 | --- | --- |
 | 启动、依赖或导航 | 冷启动到首个可交互页面；往返主要页面，记录阶段用时、帧和产物体积 |
 | 列表或输入 | 构造代表性分页数据，连续滚动、追加、返回并输入，查看帧时间及输入延迟 |

@@ -1,31 +1,51 @@
 name: 功能需求
-description: 用户场景和预期价值
+description: 用户场景、范围与验收
 title: "[功能需求] "
 body:
   - type: markdown
     attributes:
-      value: 请使用虚构示例，勿上传家庭隐私或密钥。
-  - type: textarea
-    id: field0
+      value: |
+        请用虚构家庭数据，移除个人信息和密钥。提交后由 `familyup-clarify-issue` 核对范围、依赖和验收。
+        当前必需场景经验证 Subagent 通过并推送后，Issue 进入 `task-reviewing`。
+  - type: input
+    id: wbs
     attributes:
-      label: WBS 编号或待规划
+      label: 迭代与 WBS
+      description: 例如 sp001 / WBS 1.2。未分解的需求可填「待规划」。
     validations:
       required: true
   - type: textarea
-    id: field1
+    id: goal
     attributes:
-      label: 用户场景和预期价值
+      label: 使用场景与预期价值
+      description: 谁在什么情境下遇到什么问题，完成后能做什么。可链接 PRD、RFC 或 SCIENCE 条款。
     validations:
       required: true
   - type: textarea
-    id: field2
+    id: scope
     attributes:
-      label: 功能范围与排除项
+      label: 范围与入口
+      description: 说明希望改动的模块、正常入口和排除项。跨端 API、迁移或 CI 等共享文件请单独注明。
+      placeholder: 允许改动路径、共享契约及调用方、排除项。未知内容留到开工澄清。
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 直接前置与验证环境
+      description: 引用前置 Issue 编号，说明需要代码合入还是具体场景通过。注明设备、数据库、虚构夹具及可用替身。
+      placeholder: 前置 Issue、所需能力、实际环境、允许模拟的依赖。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收场景与可见出口
+      description: 为每项写明前置、操作或命令、预期现象。按需覆盖正常、异常及家庭隔离等关键边界。
+      placeholder: |
+        AC1 前置：
+        操作或命令：
+        预期：
     validations:
       required: true
   - type: textarea
-    id: field3
+    id: evidence
     attributes:
-      label: 验收场景或复测条件
-    validations:
-      required: true
+      label: 验证入口与证据
+      description: 指定 Subagent 可执行的命令或设备步骤，以及需记录到 Issue 的脱敏输出。若已有约定的用户复核，请注明范围。

@@ -1,31 +1,58 @@
 name: 缺陷反馈
-description: 复现步骤、环境和版本
+description: 记录实际偏差、复现和回归条件
 title: "[缺陷反馈] "
 body:
   - type: markdown
     attributes:
-      value: 请使用虚构示例，勿上传家庭隐私或密钥。
-  - type: textarea
-    id: field0
+      value: |
+        请用虚构家庭数据，移除个人信息和密钥。提交后由 `familyup-clarify-issue` 核对范围、依赖和验收。
+        当前必需场景经验证 Subagent 通过并推送后，Issue 进入 `task-reviewing`。
+  - type: input
+    id: wbs
     attributes:
-      label: WBS 编号或待规划
+      label: 迭代与 WBS
+      description: 例如 sp001 / WBS 1.2。未分解的需求可填「待规划」。
     validations:
       required: true
   - type: textarea
-    id: field1
+    id: reproduction
     attributes:
-      label: 复现步骤、环境和版本
+      label: 版本、环境与复现
+      description: 记录受影响的提交或版本、设备或运行环境、虚构前置数据和最小复现步骤。
     validations:
       required: true
   - type: textarea
-    id: field2
+    id: impact
     attributes:
-      label: 预期、实际与影响范围
+      label: 预期、实际与影响
+      description: 写出首次可观察差异、影响范围及脱敏证据。
     validations:
       required: true
   - type: textarea
-    id: field3
+    id: scope
     attributes:
-      label: 验收场景或复测条件
+      label: 范围与入口
+      description: 说明希望改动的模块、正常入口和排除项。跨端 API、迁移或 CI 等共享文件请单独注明。
+      placeholder: 允许改动路径、共享契约及调用方、排除项。未知内容留到开工澄清。
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 直接前置与验证环境
+      description: 引用前置 Issue 编号，说明需要代码合入还是具体场景通过。注明设备、数据库、虚构夹具及可用替身。
+      placeholder: 前置 Issue、所需能力、实际环境、允许模拟的依赖。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收场景与可见出口
+      description: 为每项写明前置、操作或命令、预期现象。按需覆盖正常、异常及家庭隔离等关键边界。
+      placeholder: |
+        AC1 前置：
+        操作或命令：
+        预期：
     validations:
       required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 验证入口与证据
+      description: 指定 Subagent 可执行的命令或设备步骤，以及需记录到 Issue 的脱敏输出。若已有约定的用户复核，请注明范围。
