@@ -53,7 +53,7 @@ go build -o /tmp/familyup-worker ./cmd/worker
    ```sh
    EXPO_PUBLIC_API_URL=http://10.0.2.2:8080 npm start --prefix apps/mobile
    ```
-3. 打开 App 后应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
+3. 打开 App 后默认进入「顾问」。切换到「我的」，在「服务连接」中应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
 4. 将设备、系统版本和上述实际结果反馈到 [#1](https://github.com/cumbersun/familyup/issues/1)。
 
 ## 本地全量检查
