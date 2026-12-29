@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || [[ "${1:-}" != '' && "$1" != '--demo-g0' ]]; then
+  printf '%s\n' 'Usage: bash tooling/check-backend.sh [--demo-g0]' >&2
+  exit 2
+fi
+
 repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_dir/apps/backend"
 
@@ -49,5 +54,9 @@ for ((attempt = 1; attempt <= 30; attempt++)); do
   sleep 1
 done
 
-export FAMILYUP_TEST_DATABASE_URL="$DATABASE_URL"
-go test -count=1 ./...
+if [[ "${1:-}" == '--demo-g0' ]]; then
+  python3 "$repo_dir/tooling/demo-g0.py" "$scratch_dir/bin/api"
+else
+  export FAMILYUP_TEST_DATABASE_URL="$DATABASE_URL"
+  go test -count=1 ./...
+fi
