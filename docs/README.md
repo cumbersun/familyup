@@ -14,6 +14,7 @@
 | [`DATA-LIFECYCLE.md`](DATA-LIFECYCLE.md) | 原文、音频、日志、备份及第三方副本保留期与清理责任 | 草案 |
 | [`BACKUP-DRILL.md`](BACKUP-DRILL.md) | 备份恢复与删除账本重放演练手册 | 草案 |
 | [`RUNBOOK.md`](RUNBOOK.md) | 小规模候选环境部署、告警、停用与回滚运行手册 | 草案 |
+| [`PRE-TRIAL-REVIEW.md`](PRE-TRIAL-REVIEW.md) | 试用前专业、隐私、供应商、数据处理审查台账与事件应急流程 | 草案 |
 | [WBS.md](WBS.md) | 实施方案、工作包与验收追溯 | 草案 |
 
 ## 阅读顺序
