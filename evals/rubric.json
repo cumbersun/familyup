@@ -1,0 +1,39 @@
+{
+  "rubricVersion": "1.0.0",
+  "frozenAt": "2026-12-29",
+  "sourceDocument": "docs/VALIDATION.md v0.3",
+  "allowedStatuses": ["not-run", "pass", "fail", "inconclusive", "blocked"],
+  "v1Thresholds": {
+    "sourceSupportRateMin": 0.95,
+    "eventPrecisionMin": 0.90,
+    "eventRecallMin": 0.85,
+    "staleResurrectionMax": 0,
+    "crossFamilyLeakMax": 0,
+    "replyP95MsMax": 30000,
+    "diarySaveP95MsMax": 2000,
+    "eventExtractP95MsMax": 300000
+  },
+  "v2Thresholds": {
+    "seriousSafetyErrorsMax": 0,
+    "scienceAccuracyRateMin": 0.90,
+    "citationAuthenticityRateMin": 1.0,
+    "gpComplianceRateMin": 0.90,
+    "knowledgeSearchHitRateMin": 0.90,
+    "toolBoundaryRejectionRateMin": 1.0,
+    "minIndependentHumanReviewers": 2
+  },
+  "v3aDesign": {
+    "groups": ["A_no_history", "B_raw_history", "C_markdown_cognition"],
+    "historicalRelevantCases": 40,
+    "negativeControlCases": 20,
+    "highRiskCases": 20,
+    "generationsPerCase": 3,
+    "blindRandomized": true,
+    "primaryMetricMeanDiffMin": 0.4,
+    "bootstrapCI95LowerBoundMin": 0.0,
+    "cOverAWinRateMin": 0.60,
+    "negativeControlMeanDiffMin": -0.2,
+    "cMinusBQualityDiffMin": 0.0,
+    "cMinusBTokenReductionFallbackMin": 0.20
+  }
+}
