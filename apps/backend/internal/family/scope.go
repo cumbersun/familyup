@@ -30,14 +30,7 @@ type jobStore interface {
 
 // Enqueue accepts an existing transaction so callers can commit a business change and its job together.
 func (scope Scope) Enqueue(ctx context.Context, db jobStore, kind, key string) (Job, error) {
-	var job Job
-	err := db.QueryRowContext(ctx, `
-		INSERT INTO familyup.jobs (family_id, type, dedupe_key)
-		SELECT id, $2, $3 FROM familyup.families WHERE id = $1 AND status = 'active'
-		ON CONFLICT (family_id, type, dedupe_key) DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
-		RETURNING id, family_id, type
-	`, scope.id, kind, key).Scan(&job.ID, &job.FamilyID, &job.Type)
-	return job, err
+	return (Queue{}).Enqueue(ctx, db, scope.id, kind, key, []byte(`{}`))
 }
 
 func (scope Scope) Job(ctx context.Context, db jobStore, id string) (Job, error) {

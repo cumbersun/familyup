@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -162,6 +163,29 @@ func insertRevision(ctx context.Context, tx *sql.Tx, familyID string, record *so
 	`, familyID, record.ID, record.Revision, record.Text, record.OccurredFrom, record.OccurredTo).Scan(&record.SavedAt)
 }
 
+func extractJobType(entry string) string {
+	if entry == "diary" {
+		return "extract_diary"
+	}
+	return "extract_message"
+}
+
+func enqueueSourceExtract(ctx context.Context, tx *sql.Tx, familyID string, record sourceRecord) error {
+	payload, err := json.Marshal(struct {
+		SourceID string `json:"sourceId"`
+		Revision int64  `json:"revision"`
+	}{
+		SourceID: record.ID,
+		Revision: record.Revision,
+	})
+	if err != nil {
+		return err
+	}
+	key := record.ID + ":" + strconv.FormatInt(record.Revision, 10)
+	_, err = (Queue{}).Enqueue(ctx, tx, familyID, extractJobType(record.Entry), key, payload)
+	return err
+}
+
 func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
 	var input sourceCreate
 	key := r.Header.Get("Idempotency-Key")
@@ -201,6 +225,9 @@ func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, 
 	}
 	if err == nil {
 		err = insertRevision(ctx, tx, familyID, &record)
+	}
+	if err == nil {
+		err = enqueueSourceExtract(ctx, tx, familyID, record)
 	}
 	writeSource(w, r, tx, http.StatusCreated, record, err)
 }
@@ -247,6 +274,9 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `UPDATE familyup.sources SET current_revision = $3 WHERE family_id = $1 AND id = $2`,
 			familyID, id, record.Revision)
+	}
+	if err == nil {
+		err = enqueueSourceExtract(ctx, tx, familyID, record)
 	}
 	writeSource(w, r, tx, http.StatusOK, record, err)
 }
