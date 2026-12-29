@@ -474,5 +474,87 @@ func ReplayDeletionLedger(ctx context.Context, db *sql.DB) (int, error) {
 	return len(entries), nil
 }
 
+type LedgerSnapshotEntry struct {
+	ID               string    `json:"id"`
+	FamilyID         string    `json:"familyId"`
+	UserID           string    `json:"userId,omitempty"`
+	TargetKind       string    `json:"targetKind"`
+	TargetID         string    `json:"targetId"`
+	Status           string    `json:"status"`
+	ThirdPartyStatus string    `json:"thirdPartyStatus"`
+	Attempts         int       `json:"attempts"`
+	LastError        string    `json:"lastError,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// ExportDeletionLedger exports sanitized deletion_ledger rows (zero PII) for off-database archival prior to backup restore.
+func ExportDeletionLedger(ctx context.Context, db *sql.DB) ([]LedgerSnapshotEntry, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, family_id, coalesce(user_id::text, ''), target_kind, target_id, status, third_party_status, attempts, last_error, created_at
+		FROM familyup.deletion_ledger
+		ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]LedgerSnapshotEntry, 0)
+	for rows.Next() {
+		var e LedgerSnapshotEntry
+		if err := rows.Scan(&e.ID, &e.FamilyID, &e.UserID, &e.TargetKind, &e.TargetID,
+			&e.Status, &e.ThirdPartyStatus, &e.Attempts, &e.LastError, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = e.CreatedAt.UTC()
+		result = append(result, e)
+	}
+	return result, rows.Err()
+}
+
+// ImportAndReplayDeletionLedger merges an exported ledger snapshot into a restored database and replays all deletion constraints.
+func ImportAndReplayDeletionLedger(ctx context.Context, db *sql.DB, snapshot []LedgerSnapshotEntry) (int, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	for _, e := range snapshot {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO familyup.deletion_ledger (id, family_id, user_id, target_kind, target_id, status, third_party_status, attempts, last_error, created_at)
+			VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10)
+			ON CONFLICT (id) DO NOTHING
+		`, e.ID, e.FamilyID, e.UserID, e.TargetKind, e.TargetID, e.Status, e.ThirdPartyStatus, e.Attempts, e.LastError, e.CreatedAt); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return ReplayDeletionLedger(ctx, db)
+}
+
+// RecordThirdPartyCleanupAttempt records third-party cleanup outcomes and retry failures in deletion_ledger.
+func RecordThirdPartyCleanupAttempt(ctx context.Context, db *sql.DB, ledgerID, thirdPartyStatus, errorCode string) error {
+	res, err := db.ExecContext(ctx, `
+		UPDATE familyup.deletion_ledger
+		SET attempts = attempts + 1,
+		    third_party_status = $2,
+		    last_error = $3
+		WHERE id = $1
+	`, ledgerID, thirdPartyStatus, errorCode)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // Exported helper for deleting a conversation id path variable safely in tests.
 var _ = pathvar.Vars
