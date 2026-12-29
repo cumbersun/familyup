@@ -95,3 +95,65 @@ func TestEventExtractionFromBothEntries(t *testing.T) {
 		t.Fatal("editing the original did not stop the old event immediately")
 	}
 }
+
+func TestEventDuplicateEvidenceAndRetry(t *testing.T) {
+	db := openTestDB(t)
+	owner := newQueueFixture(t, db)
+	other := newQueueFixture(t, db)
+	queue := family.Queue{DB: db, LeaseDuration: time.Minute}
+	create := func(f queueFixture, key, entry, date string) family.Claim {
+		f.call(t, http.MethodPost, "/sources", f.token, map[string]string{"Idempotency-Key": key},
+			map[string]string{"entry": entry, "text": "孩子第一次自己穿衣。", "occurredFrom": date, "occurredTo": date},
+			http.StatusCreated, nil)
+		claim, err := queue.Claim(t.Context(), "events-dedupe-worker")
+		if err != nil || claim.ID == "" {
+			t.Fatalf("claim extraction: %v", err)
+		}
+		if err := family.ExtractEvents(t.Context(), db, claim); err != nil {
+			t.Fatal(err)
+		}
+		return claim
+	}
+	create(owner, "dedupe-a", "advisor", "2030-01-03")
+	second := create(owner, "dedupe-b", "diary", "2030-01-03")
+	create(owner, "dedupe-maybe", "diary", "")
+	create(owner, "dedupe-different", "diary", "2030-02-02")
+	create(other, "dedupe-isolated", "diary", "2030-01-03")
+
+	// Replay a successfully completed job under a new lease.
+	if _, err := db.ExecContext(t.Context(), `
+		UPDATE familyup.jobs SET status = 'pending', attempts = 0 WHERE id = $1
+	`, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := queue.Claim(t.Context(), "events-dedupe-worker")
+	if err != nil || replay.ID != second.ID {
+		t.Fatalf("claim replay: %v", err)
+	}
+	if err := family.ExtractEvents(t.Context(), db, replay); err != nil {
+		t.Fatal(err)
+	}
+
+	var events, links, tentative, secondary int
+	err = db.QueryRowContext(t.Context(), `
+		SELECT count(*), coalesce(sum(refs.total), 0),
+			count(*) FILTER (WHERE e.possible_duplicate_of IS NOT NULL),
+			count(*) FILTER (WHERE refs.total = 2 AND e.possible_duplicate_of IS NULL)
+		FROM familyup.growth_events e
+		JOIN LATERAL (
+			SELECT count(*) AS total FROM familyup.event_sources
+			WHERE family_id = e.family_id AND event_id = e.id
+		) refs ON true
+		WHERE e.family_id = $1
+	`, owner.familyID).Scan(&events, &links, &tentative, &secondary)
+	if err != nil || events != 3 || links != 4 || tentative != 1 || secondary != 1 {
+		t.Fatalf("expected 3 events, 4 source links, 1 uncertain and 1 corroborated, got %d/%d/%d/%d: %v",
+			events, links, tentative, secondary, err)
+	}
+	err = db.QueryRowContext(t.Context(), `
+		SELECT count(*) FROM familyup.growth_events WHERE family_id = $1 AND possible_duplicate_of IS NULL
+	`, other.familyID).Scan(&events)
+	if err != nil || events != 1 {
+		t.Fatal("duplicate matching crossed household boundary")
+	}
+}
