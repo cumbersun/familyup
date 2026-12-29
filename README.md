@@ -4,6 +4,8 @@
 
 > 仓库包含 App、API 与 Worker 的开发骨架。
 
+开发协作见 [AGENTS.md](AGENTS.md)。WBS 管理范围及依赖，GitHub Issue 管理执行进度。
+
 ## 文档
 
 全部项目文档位于 [`docs/`](docs/README.md)：
@@ -14,6 +16,7 @@
 - [`SCIENCE.md`](docs/SCIENCE.md)：科学框架、认知模型与 AI 行为规范
 - [`EVIDENCE.md`](docs/EVIDENCE.md)：研究证据、限制与产品追溯
 - [`VALIDATION.md`](docs/VALIDATION.md)：分阶段验证、评测与上线门槛
+- [WBS.md](docs/WBS.md)：实施顺序、工作包、依赖与验收追溯
 
 ## 启动开发骨架
 

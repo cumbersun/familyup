@@ -1,0 +1,31 @@
+name: 缺陷反馈
+description: 复现步骤、环境和版本
+title: "[缺陷反馈] "
+body:
+  - type: markdown
+    attributes:
+      value: 请使用虚构示例，勿上传家庭隐私或密钥。
+  - type: textarea
+    id: field0
+    attributes:
+      label: WBS 编号或待规划
+    validations:
+      required: true
+  - type: textarea
+    id: field1
+    attributes:
+      label: 复现步骤、环境和版本
+    validations:
+      required: true
+  - type: textarea
+    id: field2
+    attributes:
+      label: 预期、实际与影响范围
+    validations:
+      required: true
+  - type: textarea
+    id: field3
+    attributes:
+      label: 验收场景或复测条件
+    validations:
+      required: true

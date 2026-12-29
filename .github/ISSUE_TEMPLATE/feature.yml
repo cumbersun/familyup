@@ -1,0 +1,31 @@
+name: 功能需求
+description: 用户场景和预期价值
+title: "[功能需求] "
+body:
+  - type: markdown
+    attributes:
+      value: 请使用虚构示例，勿上传家庭隐私或密钥。
+  - type: textarea
+    id: field0
+    attributes:
+      label: WBS 编号或待规划
+    validations:
+      required: true
+  - type: textarea
+    id: field1
+    attributes:
+      label: 用户场景和预期价值
+    validations:
+      required: true
+  - type: textarea
+    id: field2
+    attributes:
+      label: 功能范围与排除项
+    validations:
+      required: true
+  - type: textarea
+    id: field3
+    attributes:
+      label: 验收场景或复测条件
+    validations:
+      required: true

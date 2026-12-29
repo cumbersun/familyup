@@ -1,0 +1,31 @@
+name: 工作包
+description: 交付目标与范围
+title: "[工作包] "
+body:
+  - type: markdown
+    attributes:
+      value: 请使用虚构示例，勿上传家庭隐私或密钥。
+  - type: textarea
+    id: field0
+    attributes:
+      label: WBS 编号或待规划
+    validations:
+      required: true
+  - type: textarea
+    id: field1
+    attributes:
+      label: 交付目标与范围
+    validations:
+      required: true
+  - type: textarea
+    id: field2
+    attributes:
+      label: 直接依赖和实施子项
+    validations:
+      required: true
+  - type: textarea
+    id: field3
+    attributes:
+      label: 验收场景或复测条件
+    validations:
+      required: true

@@ -10,6 +10,7 @@
 | [`SCIENCE.md`](SCIENCE.md) | 科学框架、家庭成长认知模型与教育指导规范 | 草案 |
 | [`EVIDENCE.md`](EVIDENCE.md) | 研究证据账本、适用边界与产品追溯 | 草案 |
 | [`VALIDATION.md`](VALIDATION.md) | 验证路线、评测规则、决策阈值与上线门槛 | 草案 |
+| [WBS.md](WBS.md) | 实施方案、工作包与验收追溯 | 草案 |
 
 ## 阅读顺序
 
