@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,7 +26,7 @@ func openDatabase(databaseURL string) (*sql.DB, error) {
 	return stdlib.OpenDB(*config), nil
 }
 
-func process(ctx context.Context, queue family.Queue, workerID string) (bool, error) {
+func process(ctx context.Context, queue family.Queue, workerID string, simulated bool) (bool, error) {
 	claim, err := queue.Claim(ctx, workerID)
 	if err != nil || claim.ID == "" {
 		return false, err
@@ -35,6 +36,8 @@ func process(ctx context.Context, queue family.Queue, workerID string) (bool, er
 	switch claim.Type {
 	case "extract_message", "extract_diary":
 		err = family.ExtractEvents(handleCtx, queue.DB, claim)
+	case "analyze_diary":
+		err = family.AnalyzeDiary(handleCtx, queue.DB, claim, simulated)
 	case "organize_cognition":
 		err = family.OrganizeCognition(handleCtx, queue.DB, claim)
 	default:
@@ -73,6 +76,7 @@ func main() {
 		}
 		defer db.Close()
 		queue := family.Queue{DB: db, LeaseDuration: *lease}
+		simulated := family.PrototypeProvider(strings.ToLower(strings.TrimSpace(os.Getenv("FAMILYUP_LLM_PROVIDER")))) != nil
 		var nextSchedule time.Time
 		for ctx.Err() == nil {
 			now := time.Now()
@@ -85,7 +89,7 @@ func main() {
 					log.Print("cognition scheduling failed")
 				}
 			}
-			worked, err := process(ctx, queue, "familyup-worker")
+			worked, err := process(ctx, queue, "familyup-worker", simulated)
 			if err != nil && ctx.Err() == nil {
 				log.Print("worker operation failed")
 			}

@@ -1,10 +1,13 @@
 package integration
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/family"
+	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 )
 
 func TestDiaryOrderAndOriginalIntegrity(t *testing.T) {
@@ -62,5 +65,102 @@ func TestDiaryOrderAndOriginalIntegrity(t *testing.T) {
 	owner.call(t, http.MethodPost, "/sources/"+second.ID+"/safety", owner.token, nil, nil, http.StatusOK, &risk)
 	if risk.Code != "urgent" || risk.Reply != "" {
 		t.Fatal("record-only diary did not route to safety check")
+	}
+}
+
+func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
+	db := openTestDB(t)
+	var prompt []llm.Message
+	valid := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
+	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		prompt = req.Messages
+		return valid.Generate(ctx, req)
+	}})
+	owner := newQueueFixture(t, db, provider)
+	other := newQueueFixture(t, db)
+	var stored struct{ ID string }
+	const original = "孩子第一次自己穿衣。"
+	owner.call(t, http.MethodPost, "/sources", owner.token, map[string]string{"Idempotency-Key": "analysis-diary"},
+		map[string]string{"entry": "diary", "text": original}, http.StatusCreated, &stored)
+	queue := family.Queue{DB: db, LeaseDuration: time.Minute}
+	claim := func(kind string) family.Claim {
+		t.Helper()
+		job, err := queue.Claim(t.Context(), "diary-analysis-test")
+		if err != nil || job.Type != kind {
+			t.Fatalf("want %s job: %s %v", kind, job.Type, err)
+		}
+		return job
+	}
+	if err := family.ExtractEvents(t.Context(), db, claim("extract_diary")); err != nil {
+		t.Fatal(err)
+	}
+	path := "/diary/" + stored.ID + "/analysis"
+	type status struct {
+		State, Observation string
+		Revision           int
+	}
+	var result status
+	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+	if result.State != "idle" {
+		t.Fatalf("expected record-only save, got %s", result.State)
+	}
+	other.call(t, http.MethodGet, path, other.token, nil, nil, http.StatusNotFound, nil)
+	start := func(key string) {
+		t.Helper()
+		owner.call(t, http.MethodPost, path, owner.token, map[string]string{"Idempotency-Key": key}, nil, http.StatusOK, &result)
+		if result.State != "pending" {
+			t.Fatalf("expected pending analysis, got %s", result.State)
+		}
+	}
+	start("failed-analysis")
+	start("failed-analysis")
+	failed := claim("analyze_diary")
+	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+	if result.State != "running" {
+		t.Fatalf("expected running analysis, got %s", result.State)
+	}
+	if err := family.AnalyzeDiary(t.Context(), db, failed, false); err != nil {
+		t.Fatal(err)
+	}
+	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+	if result.State != "failed" || result.Observation != "" {
+		t.Fatal("provider failure did not leave the analysis in a retryable state")
+	}
+	for _, key := range []string{"retry-analysis", "new-analysis"} {
+		start(key)
+		if err := family.AnalyzeDiary(t.Context(), db, claim("analyze_diary"), true); err != nil {
+			t.Fatal(err)
+		}
+		owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+		if result.State != "completed" || result.Observation == "" || result.Revision != 1 {
+			t.Fatal("retry or reanalysis failed")
+		}
+	}
+	var diary struct {
+		Text     string
+		Revision int
+	}
+	owner.call(t, http.MethodGet, "/sources/"+stored.ID, owner.token, nil, nil, http.StatusOK, &diary)
+	if diary.Text != original || diary.Revision != 1 {
+		t.Fatal("analysis changed the original")
+	}
+	var first, second, message struct{ ID string }
+	continuation := "/diary/" + stored.ID + "/conversation"
+	owner.call(t, http.MethodPost, continuation, owner.token, nil, nil, http.StatusOK, &first)
+	owner.call(t, http.MethodPost, continuation, owner.token, nil, nil, http.StatusOK, &second)
+	if first.ID == "" || first.ID != second.ID {
+		t.Fatal("same diary revision produced multiple conversations")
+	}
+	owner.call(t, http.MethodPost, "/advisor/conversations/"+first.ID+"/messages", owner.token,
+		map[string]string{"Idempotency-Key": "continued-question"}, map[string]string{"text": "继续这条记录"}, http.StatusOK, &message)
+	owner.call(t, http.MethodPost, "/advisor/messages/"+message.ID+"/reply", owner.token, nil, nil, http.StatusOK, nil)
+	if len(prompt) != 2 || prompt[0].Content != "家长原文："+original {
+		t.Fatal("linked diary source missing from advisor context")
+	}
+	owner.call(t, http.MethodPatch, "/sources/"+stored.ID, owner.token, nil,
+		map[string]any{"text": "日记的后续修改", "expectedRevision": 1}, http.StatusOK, nil)
+	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+	if result.State != "idle" || result.Revision != 2 {
+		t.Fatal("editing published a stale analysis")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -45,6 +46,13 @@ func advisorContext(ctx context.Context, tx *sql.Tx, familyID string, current so
 		return nil, err
 	}
 	candidates := make([]advisorContextBlock, 0)
+	linked, err := linkedAdvisorDiary(ctx, tx, familyID, current.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(linked.Sources) != 0 {
+		candidates = append(candidates, linked)
+	}
 	for _, block := range effectivePublishedBlocks(manifest, doc.Manifest) {
 		if !relatedAdvisorText(current.Text, block.Text) {
 			continue
@@ -146,4 +154,26 @@ func advisorModelInput(contextBlocks, history []advisorContextBlock) ([]llm.Mess
 		}
 	}
 	return messages, refs
+}
+
+func linkedAdvisorDiary(ctx context.Context, tx *sql.Tx, familyID, messageID string) (advisorContextBlock, error) {
+	var block advisorContextBlock
+	var ref SourceRef
+	err := tx.QueryRowContext(ctx, `
+		SELECT s.id, r.revision, r.body FROM familyup.advisor_messages m
+		JOIN familyup.conversations c ON c.family_id = m.family_id AND c.id = m.conversation_id
+		JOIN familyup.sources s ON s.family_id = c.family_id AND s.id = c.diary_source_id
+		    AND s.status = 'active' AND s.kind = 'diary' AND s.current_revision = c.diary_revision
+		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
+		WHERE m.family_id = $1 AND m.source_id = $2
+	`+effectiveSourceFilter+advisorCorrectionFilter, familyID, messageID).Scan(&ref.SourceID, &ref.Revision, &block.Text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return block, nil
+	}
+	if err != nil {
+		return block, err
+	}
+	block.Text = "家长原文：" + block.Text
+	block.Sources = []SourceRef{ref}
+	return block, nil
 }

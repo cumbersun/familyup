@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, Button, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { Reply } from './advisor';
+import type { Conversation, Reply } from './advisor';
 import { AuthError } from './auth';
-import { checkDiary, listDiary, readDiary, saveDiary, type DiaryEntry } from './diary';
+import {
+  checkDiary, listDiary, openDiaryConversation, readDiary, readDiaryAnalysis, saveDiary, startDiaryAnalysis,
+  type DiaryAnalysis, type DiaryEntry,
+} from './diary';
 
 export function DiaryScreen({
-  token, onDirtyChange, onExit,
+  token, onDirtyChange, onExit, onContinue,
 }: {
   token: string;
   onDirtyChange: (dirty: boolean) => void;
   onExit: () => void;
+  onContinue: (conversation: Conversation) => void;
 }) {
   const [page, setPage] = useState<'list' | 'detail' | 'edit'>('list');
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
@@ -18,6 +22,9 @@ export function DiaryScreen({
   const [date, setDate] = useState('');
   const [error, setError] = useState('');
   const [check, setCheck] = useState<Reply | null>(null);
+  const [analysis, setAnalysis] = useState<DiaryAnalysis | null>(null);
+  const [analysisLoadFailed, setAnalysisLoadFailed] = useState(false);
+  const analysisKey = useRef<string | undefined>(undefined);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -83,6 +90,61 @@ export function DiaryScreen({
     });
     return () => subscription.remove();
   }, [page, active, dirty, onExit]);
+
+  const activeId = active?.id;
+  const activeRevision = active?.revision;
+  const analysisState = analysis?.state;
+
+  useEffect(() => {
+    if (page !== 'detail' || !activeId) return;
+    if (analysisState === 'idle' || analysisState === 'completed' || analysisState === 'failed') return;
+    const controller = new AbortController();
+    let inFlight = false;
+    async function read() {
+      if (inFlight || !activeId) return;
+      inFlight = true;
+      const timeout = setTimeout(() => {
+        controller.abort();
+        setAnalysisLoadFailed(true);
+      }, 8000);
+      try {
+        const result = await readDiaryAnalysis(token, controller.signal, activeId);
+        if (!controller.signal.aborted) {
+          if (result.revision === activeRevision) {
+            setAnalysis(previous => result.state === 'idle' &&
+              (previous?.state === 'pending' || previous?.state === 'running') ? previous : result);
+            setAnalysisLoadFailed(false);
+          } else {
+            setAnalysisLoadFailed(true);
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) setAnalysisLoadFailed(true);
+      } finally {
+        clearTimeout(timeout);
+        inFlight = false;
+      }
+    }
+    void read();
+    const timer = analysisState === 'pending' || analysisState === 'running'
+      ? setInterval(() => { if (!controller.signal.aborted) void read(); }, 1200) : undefined;
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [activeId, activeRevision, analysisState, page, token]);
+
+  function startAnalysis(id: string) {
+    void run(async signal => {
+      analysisKey.current ??= Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+      const result = await startDiaryAnalysis(token, signal, id, analysisKey.current);
+      if (!signal.aborted) {
+        setAnalysis(result);
+        setAnalysisLoadFailed(false);
+        analysisKey.current = undefined;
+      }
+    }, '启动分析失败，请重试。');
+  }
 
   async function run(action: (signal: AbortSignal) => Promise<void>, failure: string) {
     if (pending.current) return;
@@ -154,6 +216,9 @@ export function DiaryScreen({
       const result = await saveDiary(token, signal, text, date, active, draftRequest.current.key);
       if (signal.aborted) return;
       setActive(result);
+      setAnalysis(null);
+      setAnalysisLoadFailed(false);
+      analysisKey.current = undefined;
       setPage('detail');
       setNotice('原文已保存。');
       draftRequest.current = null;
@@ -200,6 +265,22 @@ export function DiaryScreen({
         {check?.state === 'failed' ? <Text>安全检查暂不可用。</Text> : null}
         {check?.state === 'failed' ? <Button title="重试安全检查" disabled={busy}
           onPress={() => void run(signal => assess(current, signal), '检查失败，请重试。')} /> : null}
+        <Text accessibilityRole="header" style={styles.section}>日记分析</Text>
+        {analysis?.state === 'pending' && <Text accessibilityLiveRegion="polite">等待分析…</Text>}
+        {analysis?.state === 'running' && <Text accessibilityLiveRegion="polite">分析中…</Text>}
+        {analysis?.state === 'failed' && <Text accessibilityLiveRegion="polite">分析失败，原文仍保留。</Text>}
+        {analysis?.observation ? <Text>{analysis.observation}</Text> : null}
+        {analysis?.notice ? <Text>{analysis.notice}</Text> : null}
+        {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
+        {analysisLoadFailed ? <Text accessibilityLiveRegion="polite">分析状态暂不可读，可返回重新打开详情。</Text> : null}
+        {analysis?.state !== 'pending' && analysis?.state !== 'running' && (
+          <Button title={analysis?.state === 'failed' ? '重试分析' : analysis?.state === 'completed' ? '重新分析' : '分析日记'}
+            disabled={busy} onPress={() => startAnalysis(current.id)} />
+        )}
+        <Button title="继续对话" disabled={busy} onPress={() => void run(async signal => {
+          const conversation = await openDiaryConversation(token, signal, current.id);
+          if (!signal.aborted) onContinue(conversation);
+        }, '暂时无法打开对话，请重试。')} />
         <Button title="编辑日记" disabled={busy} onPress={() => edit(current)} />
       </ScrollView>
     );
@@ -239,6 +320,9 @@ export function DiaryScreen({
               if (!signal.aborted) {
                 setActive(result);
                 setCheck(null);
+                setAnalysis(null);
+                setAnalysisLoadFailed(false);
+                analysisKey.current = undefined;
                 setPage('detail');
               }
             }, '读取详情失败，请重试。')} />
@@ -259,6 +343,7 @@ export function confirmDiscard(discard: () => void) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { paddingHorizontal: 24, paddingVertical: 12, gap: 12 },
+  section: { color: '#18332a', fontSize: 18, fontWeight: '700' },
   title: { color: '#18332a', fontSize: 24, fontWeight: '700' },
   input: { padding: 12, backgroundColor: '#ffffff', borderColor: '#889b8f', borderWidth: 1, borderRadius: 12 },
   body: { minHeight: 140 },

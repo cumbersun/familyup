@@ -15,6 +15,7 @@ import { AuthError, logout, requestProfile, type ProfileState, type Session } fr
 import { ProfileForm } from './ProfileForm';
 import { SignIn } from './SignIn';
 import { AdvisorScreen } from './AdvisorScreen';
+import type { Conversation } from './advisor';
 import { confirmDiscard, DiaryScreen } from './DiaryScreen';
 import { CognitionScreen } from './CognitionScreen';
 
@@ -154,6 +155,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   }
 
   const [tab, setTab] = useState<Tab>('advisor');
+  const [linkedConversation, setLinkedConversation] = useState<Conversation>();
   const [diaryDirty, setDiaryDirty] = useState(false);
   const [showCognition, setShowCognition] = useState(false);
   const setupRequired = !profileState?.consentGranted || !profileState.profile;
@@ -209,8 +211,10 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
       ) : (
         <>
-          {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} />}
-          {tab === 'journal' && <DiaryScreen token={session.token} onDirtyChange={setDiaryDirty} onExit={() => setTab('advisor')} />}
+          {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} initialConversation={linkedConversation} />}
+          {tab === 'journal' && <DiaryScreen token={session.token} onDirtyChange={setDiaryDirty}
+            onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
+            onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />}
           {tab === 'profile' && (
             <ScrollView key={tab} style={styles.content} contentContainerStyle={styles.page}>
                 <Text accessibilityRole="header" style={styles.title}>
@@ -242,8 +246,9 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 style={[styles.tab, tab === item.id && styles.selectedTab]}
                 onPress={() => {
                   if (item.id === tab) return;
-                  if (diaryDirty) confirmDiscard(() => setTab(item.id));
-                  else setTab(item.id);
+                  const switchTab = () => { setLinkedConversation(undefined); setTab(item.id); };
+                  if (diaryDirty) confirmDiscard(switchTab);
+                  else switchTab();
                 }}
               >
                 <Text style={[styles.tabLabel, tab === item.id && styles.selectedLabel]}>

@@ -1,5 +1,5 @@
 import { request } from './auth';
-import type { Reply } from './advisor';
+import type { Conversation, Reply } from './advisor';
 
 export type DiaryEntry = {
   id: string;
@@ -38,5 +38,27 @@ export async function saveDiary(
 
 export async function checkDiary(token: string, signal: AbortSignal, id: string): Promise<Reply> {
   const response = await request('/sources/' + id + '/safety', 'POST', signal, undefined, token);
+  return response.json();
+}
+
+export type DiaryAnalysis = {
+  state: 'idle' | 'pending' | 'running' | 'completed' | 'failed';
+  revision: number;
+  observation?: string;
+  notice?: string;
+};
+
+export async function readDiaryAnalysis(token: string, signal: AbortSignal, id: string): Promise<DiaryAnalysis> {
+  const response = await request('/diary/' + id + '/analysis', 'GET', signal, undefined, token);
+  return response.json();
+}
+
+export async function startDiaryAnalysis(token: string, signal: AbortSignal, id: string, key: string): Promise<DiaryAnalysis> {
+  const response = await request('/diary/' + id + '/analysis', 'POST', signal, undefined, token, key);
+  return response.json();
+}
+
+export async function openDiaryConversation(token: string, signal: AbortSignal, id: string): Promise<Conversation> {
+  const response = await request('/diary/' + id + '/conversation', 'POST', signal, undefined, token);
   return response.json();
 }

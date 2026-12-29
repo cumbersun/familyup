@@ -10,8 +10,14 @@ function requestKey() {
   return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 }
 
-export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guidanceAllowed: boolean }) {
-  const [active, setActive] = useState<Conversation | null>(null);
+export function AdvisorScreen({
+  token, guidanceAllowed, initialConversation,
+}: {
+  token: string;
+  guidanceAllowed: boolean;
+  initialConversation?: Conversation;
+}) {
+  const [active, setActive] = useState<Conversation | null>(initialConversation ?? null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [reload, setReload] = useState(0);

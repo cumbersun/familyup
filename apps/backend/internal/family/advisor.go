@@ -68,7 +68,7 @@ func listAdvisorConversations(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 			JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
 			WHERE m.family_id = c.family_id AND m.conversation_id = c.id
 			ORDER BY m.position LIMIT 1
-		), '新咨询')
+		), CASE WHEN c.diary_source_id IS NULL THEN '新咨询' ELSE '日记延续对话' END)
 		FROM familyup.conversations c WHERE c.family_id = $1 AND ($2 = 0 OR c.position < $2)
 		ORDER BY c.position DESC LIMIT $3
 	`, familyID, before, advisorPageSize)
