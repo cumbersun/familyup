@@ -16,6 +16,7 @@ import { ProfileForm } from './ProfileForm';
 import { SignIn } from './SignIn';
 import { AdvisorScreen } from './AdvisorScreen';
 import { confirmDiscard, DiaryScreen } from './DiaryScreen';
+import { CognitionScreen } from './CognitionScreen';
 
 const statusText = {
   pending: '正在检查 API…',
@@ -154,12 +155,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
 
   const [tab, setTab] = useState<Tab>('advisor');
   const [diaryDirty, setDiaryDirty] = useState(false);
+  const [showCognition, setShowCognition] = useState(false);
   const setupRequired = !profileState?.consentGranted || !profileState.profile;
   const guidanceAllowed = profileState?.profile?.personalizedGuidanceAllowed === true && !loadFailed;
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (editing || setupRequired) return false;
+      if (editing || setupRequired || showCognition) return false;
       if (tab === 'profile') {
         setTab('advisor');
         return true;
@@ -167,7 +169,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
       return false;
     });
     return () => subscription.remove();
-  }, [editing, setupRequired, tab]);
+  }, [editing, setupRequired, showCognition, tab]);
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -203,6 +205,8 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
           exitDisabled={logoutState === 'busy'}
           exitFailed={logoutState === 'failed'}
         />
+      ) : showCognition ? (
+        <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
       ) : (
         <>
           {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} />}
@@ -222,6 +226,9 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                   <Text>{profileState.profile?.ageYears} 岁</Text>
                   {profileState.profile?.background ? <Text>{profileState.profile.background}</Text> : null}
                   <Button title="编辑资料" onPress={() => setEditing(true)} />
+                </View>
+                <View style={styles.card}>
+                  <Button title="家庭认知" onPress={() => setShowCognition(true)} />
                 </View>
                 <HealthScreen />
             </ScrollView>
