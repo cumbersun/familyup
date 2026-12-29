@@ -73,7 +73,7 @@ go run ./cmd/migrate up
 go run ./cmd/migrate status
 ```
 
-首次迁移应输出 `schema version: 2`。已有版本 1 的库执行 `up` 会新增账号和会话表，重复执行后版本保持为 2。当前版本执行 `go run ./cmd/migrate down` 会删除账号和会话表及其数据，回到版本 1。仅在可丢弃的本地测试库中验证回退。
+首次迁移应输出 `schema version: 3`。已有版本 2 的库执行 `up` 会为既有账号补建家庭，保留其密码和会话。重复执行后版本保持为 3。当前版本执行 `go run ./cmd/migrate down` 会删除家庭和任务表及其数据，回到版本 2。仅在可丢弃的本地测试库中验证回退。
 
 账号功能仅在 API 配置 `DATABASE_URL` 时开放。App 进程重启后需要重新登录。服务端会话 24 小时后到期，退出会立即撤销当前会话。局域网 HTTP 调试仅使用虚构账号，App 发布构建通过 HTTPS 访问认证接口。
 

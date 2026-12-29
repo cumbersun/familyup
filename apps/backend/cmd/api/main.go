@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
+	"github.com/cumbersun/familyup/apps/backend/internal/family"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -41,7 +42,9 @@ func main() {
 		config.ConnectTimeout = 5 * time.Second
 		db := stdlib.OpenDB(*config)
 		defer db.Close()
-		server.AddRoutes(auth.Routes(db))
+		sessions := auth.New(db)
+		server.AddRoutes(sessions.Routes())
+		server.AddRoutes(family.Routes(db, sessions))
 	}
 	log.Printf("API listening on %s:%d", *host, *port)
 	server.Start()

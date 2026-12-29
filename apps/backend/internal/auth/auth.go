@@ -24,7 +24,7 @@ const passwordRecordSize = 49
 
 var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,31}$`)
 
-type service struct {
+type Service struct {
 	db            *sql.DB
 	passwordSlots chan struct{}
 }
@@ -34,13 +34,16 @@ type credentials struct {
 	Password string `json:"password"`
 }
 
-func Routes(db *sql.DB) []rest.Route {
-	s := &service{db: db, passwordSlots: make(chan struct{}, 4)}
+func New(db *sql.DB) *Service {
+	return &Service{db: db, passwordSlots: make(chan struct{}, 4)}
+}
+
+func (s *Service) Routes() []rest.Route {
 	return []rest.Route{
 		{Method: http.MethodPost, Path: "/auth/register", Handler: s.withCredentials(s.register)},
 		{Method: http.MethodPost, Path: "/auth/login", Handler: s.withCredentials(s.login)},
-		{Method: http.MethodGet, Path: "/auth/session", Handler: s.withSession(s.session)},
-		{Method: http.MethodPost, Path: "/auth/logout", Handler: s.withSession(s.logout)},
+		{Method: http.MethodGet, Path: "/auth/session", Handler: s.WithIdentity(s.session)},
+		{Method: http.MethodPost, Path: "/auth/logout", Handler: withSession(s.logout)},
 	}
 }
 
@@ -48,7 +51,7 @@ func reject(w http.ResponseWriter, r *http.Request, status int, code string) {
 	httpx.WriteJsonCtx(r.Context(), w, status, map[string]string{"code": code})
 }
 
-func (s *service) withCredentials(next func(http.ResponseWriter, *http.Request, credentials)) http.HandlerFunc {
+func (s *Service) withCredentials(next func(http.ResponseWriter, *http.Request, credentials)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -80,7 +83,7 @@ func passwordKey(password string, salt []byte) ([]byte, error) {
 	return pbkdf2.Key(sha256.New, password, salt, 600_000, 32)
 }
 
-func (s *service) register(w http.ResponseWriter, r *http.Request, input credentials) {
+func (s *Service) register(w http.ResponseWriter, r *http.Request, input credentials) {
 	saltBytes := make([]byte, 16)
 	if _, err := rand.Read(saltBytes); err != nil {
 		reject(w, r, http.StatusInternalServerError, "internal")
@@ -92,7 +95,13 @@ func (s *service) register(w http.ResponseWriter, r *http.Request, input credent
 		return
 	}
 	record := append(append([]byte{1}, saltBytes...), key...)
-	_, err = s.db.ExecContext(r.Context(), "INSERT INTO familyup.users (auth_subject, password_hash) VALUES ($1, $2)", input.Username, record)
+	_, err = s.db.ExecContext(r.Context(), `
+		WITH new_user AS (
+			INSERT INTO familyup.users (auth_subject, password_hash) VALUES ($1, $2)
+			RETURNING id
+		)
+		INSERT INTO familyup.families (owner_id) SELECT id FROM new_user
+	`, input.Username, record)
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":
@@ -104,7 +113,7 @@ func (s *service) register(w http.ResponseWriter, r *http.Request, input credent
 	}
 }
 
-func (s *service) login(w http.ResponseWriter, r *http.Request, input credentials) {
+func (s *Service) login(w http.ResponseWriter, r *http.Request, input credentials) {
 	var userID string
 	var stored []byte
 	err := s.db.QueryRowContext(r.Context(), "SELECT id, password_hash FROM familyup.users WHERE auth_subject = $1 AND status = 'active'", input.Username).Scan(&userID, &stored)
@@ -140,7 +149,7 @@ func (s *service) login(w http.ResponseWriter, r *http.Request, input credential
 	httpx.OkJsonCtx(r.Context(), w, map[string]string{"token": hex.EncodeToString(raw), "username": input.Username})
 }
 
-func (s *service) withSession(next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
+func withSession(next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -158,23 +167,35 @@ func (s *service) withSession(next func(http.ResponseWriter, *http.Request, []by
 	}
 }
 
-func (s *service) session(w http.ResponseWriter, r *http.Request, digest []byte) {
-	var username string
-	err := s.db.QueryRowContext(r.Context(), `
-		SELECT u.auth_subject FROM familyup.sessions s JOIN familyup.users u ON u.id = s.user_id
-		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active'
-	`, digest).Scan(&username)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		reject(w, r, http.StatusUnauthorized, "invalid_session")
-	case err != nil:
-		reject(w, r, http.StatusServiceUnavailable, "unavailable")
-	default:
-		httpx.OkJsonCtx(r.Context(), w, map[string]string{"username": username})
-	}
+type Identity struct {
+	UserID   string
+	Username string
 }
 
-func (s *service) logout(w http.ResponseWriter, r *http.Request, digest []byte) {
+// WithIdentity resolves the current account from a live session.
+func (s *Service) WithIdentity(next func(http.ResponseWriter, *http.Request, Identity)) http.HandlerFunc {
+	return withSession(func(w http.ResponseWriter, r *http.Request, digest []byte) {
+		var identity Identity
+		err := s.db.QueryRowContext(r.Context(), `
+			SELECT u.id, u.auth_subject FROM familyup.sessions s JOIN familyup.users u ON u.id = s.user_id
+			WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active'
+		`, digest).Scan(&identity.UserID, &identity.Username)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			reject(w, r, http.StatusUnauthorized, "invalid_session")
+		case err != nil:
+			reject(w, r, http.StatusServiceUnavailable, "unavailable")
+		default:
+			next(w, r, identity)
+		}
+	})
+}
+
+func (s *Service) session(w http.ResponseWriter, r *http.Request, identity Identity) {
+	httpx.OkJsonCtx(r.Context(), w, map[string]string{"username": identity.Username})
+}
+
+func (s *Service) logout(w http.ResponseWriter, r *http.Request, digest []byte) {
 	result, err := s.db.ExecContext(r.Context(), `
 		DELETE FROM familyup.sessions s USING familyup.users u
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.status = 'active'
