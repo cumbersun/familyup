@@ -127,7 +127,7 @@ func (q Queue) Complete(ctx context.Context, claim Claim) (bool, error) {
 	return rows == 1, err
 }
 
-func (q Queue) Fail(ctx context.Context, claim Claim, code string) (bool, error) {
+func sanitizeErrorCode(code string) string {
 	code = strings.ToLower(code)
 	var safe strings.Builder
 	for _, r := range code {
@@ -139,8 +139,12 @@ func (q Queue) Fail(ctx context.Context, claim Claim, code string) (bool, error)
 		}
 	}
 	if safe.Len() == 0 {
-		safe.WriteString("worker_error")
+		return "worker_error"
 	}
+	return safe.String()
+}
+
+func (q Queue) Fail(ctx context.Context, claim Claim, code string) (bool, error) {
 	base := q.BaseBackoff
 	if base <= 0 {
 		base = time.Second
@@ -152,7 +156,7 @@ func (q Queue) Fail(ctx context.Context, claim Claim, code string) (bool, error)
 		  run_after = CASE WHEN attempts >= max_attempts THEN run_after ELSE now() + ($4 * interval '1 microsecond') END,
 		  last_error_code = $5, updated_at = now()
 		WHERE id = $1 AND family_id = $2 AND status = 'running' AND lease_token = $3 AND lease_until > now()
-	`, claim.ID, claim.FamilyID, claim.LeaseToken, intervalMicroseconds(delay), safe.String())
+	`, claim.ID, claim.FamilyID, claim.LeaseToken, intervalMicroseconds(delay), sanitizeErrorCode(code))
 	if err != nil {
 		return false, err
 	}

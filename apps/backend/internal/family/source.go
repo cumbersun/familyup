@@ -54,9 +54,11 @@ type sourceAction func(http.ResponseWriter, *http.Request, *sql.Tx, string, stri
 
 func sourceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 	return []rest.Route{
+		{Method: http.MethodGet, Path: "/sources", Handler: withSourceFamily(db, sessions, listSources)},
 		{Method: http.MethodPost, Path: "/sources", Handler: withSourceFamily(db, sessions, createSource)},
 		{Method: http.MethodGet, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, getSource)},
 		{Method: http.MethodPatch, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, editSource)},
+		{Method: http.MethodDelete, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, withdrawSource)},
 	}
 }
 
@@ -128,6 +130,16 @@ const sourceFields = `
 	FROM familyup.sources s JOIN familyup.source_revisions r
 	ON r.family_id = s.family_id AND r.source_id = s.id
 	WHERE s.family_id = $1 AND s.kind IN ('message', 'diary') AND s.status = 'active'
+`
+
+const effectiveSourceFilter = `
+	  AND NOT EXISTS (
+	      SELECT 1 FROM familyup.invalidations inv
+	      WHERE inv.family_id = s.family_id
+	        AND inv.target_kind = 'source'
+	        AND inv.target_id = s.id
+	        AND (inv.target_revision IS NULL OR inv.target_revision = r.revision)
+	  )
 `
 
 func readSource(row *sql.Row) (sourceRecord, error) {
@@ -232,13 +244,31 @@ func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, 
 	writeSource(w, r, tx, http.StatusCreated, record, err)
 }
 
+func listSources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	ctx := r.Context()
+	var epoch int64
+	if err := tx.QueryRowContext(ctx, `SELECT invalidation_epoch FROM familyup.families WHERE id = $1`, familyID).Scan(&epoch); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	sources, err := readEffectiveSourcesTx(ctx, tx, familyID)
+	if err != nil || tx.Commit() != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	httpx.WriteJsonCtx(ctx, w, http.StatusOK, map[string]any{
+		"invalidationEpoch": epoch,
+		"sources":           sources,
+	})
+}
+
 func getSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
 	id := pathvar.Vars(r)["id"]
 	if !sourceID.MatchString(id) {
 		profileError(w, r, http.StatusNotFound, "source_not_found")
 		return
 	}
-	record, err := readSource(tx.QueryRowContext(r.Context(), sourceFields+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
+	record, err := readSource(tx.QueryRowContext(r.Context(), sourceFields+effectiveSourceFilter+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
 	writeSource(w, r, tx, http.StatusOK, record, err)
 }
 
@@ -254,7 +284,7 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 		return
 	}
 	ctx := r.Context()
-	record, err := readSource(tx.QueryRowContext(ctx, sourceFields+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
+	record, err := readSource(tx.QueryRowContext(ctx, sourceFields+effectiveSourceFilter+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
 	if err != nil {
 		writeSource(w, r, tx, http.StatusOK, record, err)
 		return
@@ -268,6 +298,7 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 		profileError(w, r, http.StatusConflict, "revision_conflict")
 		return
 	}
+	oldRevision := record.Revision
 	record.sourceBody = input.sourceBody
 	record.Revision++
 	err = insertRevision(ctx, tx, familyID, &record)
@@ -276,7 +307,50 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 			familyID, id, record.Revision)
 	}
 	if err == nil {
+		_, err = RecordInvalidation(ctx, tx, familyID, "source", id, &oldRevision, "edited")
+	}
+	if err == nil {
 		err = enqueueSourceExtract(ctx, tx, familyID, record)
 	}
 	writeSource(w, r, tx, http.StatusOK, record, err)
+}
+
+func withdrawSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	id := pathvar.Vars(r)["id"]
+	if !sourceID.MatchString(id) {
+		profileError(w, r, http.StatusNotFound, "source_not_found")
+		return
+	}
+	ctx := r.Context()
+	result, err := tx.ExecContext(ctx, `
+		UPDATE familyup.sources
+		SET status = 'withdrawn'
+		WHERE family_id = $1 AND id = $2 AND kind IN ('message', 'diary') AND status = 'active'
+	`, familyID, id)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if rows == 0 {
+		profileError(w, r, http.StatusNotFound, "source_not_found")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE familyup.families SET input_seq = input_seq + 1 WHERE id = $1`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := RecordInvalidation(ctx, tx, familyID, "source", id, nil, "withdrawn"); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
