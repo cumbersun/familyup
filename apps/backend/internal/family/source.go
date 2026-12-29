@@ -1,0 +1,252 @@
+package family
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cumbersun/familyup/apps/backend/internal/auth"
+	"github.com/zeromicro/go-zero/rest"
+	"github.com/zeromicro/go-zero/rest/httpx"
+	"github.com/zeromicro/go-zero/rest/pathvar"
+)
+
+var (
+	sourceKey = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
+	sourceID  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
+type sourceBody struct {
+	Text         string `json:"text"`
+	OccurredFrom string `json:"occurredFrom,omitempty"`
+	OccurredTo   string `json:"occurredTo,omitempty"`
+}
+
+type sourceRecord struct {
+	sourceBody
+	ID         string    `json:"id"`
+	ReporterID string    `json:"reporterId"`
+	Entry      string    `json:"entry"`
+	Revision   int64     `json:"revision"`
+	SavedAt    time.Time `json:"savedAt"`
+}
+
+type sourceCreate struct {
+	sourceBody
+	Entry string `json:"entry"`
+}
+
+type sourceEdit struct {
+	sourceBody
+	ExpectedRevision int64 `json:"expectedRevision"`
+}
+
+type sourceAction func(http.ResponseWriter, *http.Request, *sql.Tx, string, string)
+
+func sourceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
+	return []rest.Route{
+		{Method: http.MethodPost, Path: "/sources", Handler: withSourceFamily(db, sessions, createSource)},
+		{Method: http.MethodGet, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, getSource)},
+		{Method: http.MethodPatch, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, editSource)},
+	}
+}
+
+func withSourceFamily(db *sql.DB, sessions *auth.Service, next sourceAction) http.HandlerFunc {
+	return sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+		ctx := r.Context()
+		if r.Method != http.MethodGet {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256*1024))
+			if err != nil {
+				profileError(w, r, http.StatusBadRequest, "invalid_input")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		defer tx.Rollback()
+
+		var id string
+		var ready bool
+		query := `
+			SELECT f.id, EXISTS (
+				SELECT FROM familyup.profiles p JOIN familyup.consents c ON c.family_id = p.family_id
+				WHERE p.family_id = f.id AND c.policy_version = $2 AND c.revoked_at IS NULL
+			)
+			FROM familyup.families f WHERE f.owner_id = $1 AND f.status = 'active'`
+		if r.Method != http.MethodGet {
+			query += " FOR UPDATE OF f"
+		}
+		err = tx.QueryRowContext(ctx, query, identity.UserID, policyVersion).Scan(&id, &ready)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			profileError(w, r, http.StatusNotFound, "family_not_found")
+		case err != nil:
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		case !ready:
+			profileError(w, r, http.StatusForbidden, "setup_required")
+		default:
+			next(w, r, tx, id, identity.UserID)
+		}
+	})
+}
+
+func decodeSource(r *http.Request, target any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
+func (body sourceBody) valid() bool {
+	if strings.TrimSpace(body.Text) == "" || utf8.RuneCountInString(body.Text) > 16000 ||
+		strings.ContainsRune(body.Text, 0) {
+		return false
+	}
+	if body.OccurredFrom == "" && body.OccurredTo == "" {
+		return true
+	}
+	from, fromErr := time.Parse(time.DateOnly, body.OccurredFrom)
+	to, toErr := time.Parse(time.DateOnly, body.OccurredTo)
+	return fromErr == nil && toErr == nil && from.Year() > 0 && !to.Before(from)
+}
+
+const sourceFields = `
+	SELECT s.id, s.reporter_id, CASE s.kind WHEN 'diary' THEN 'diary' ELSE 'advisor' END,
+	       r.revision, r.body, coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, ''), r.saved_at
+	FROM familyup.sources s JOIN familyup.source_revisions r
+	ON r.family_id = s.family_id AND r.source_id = s.id
+	WHERE s.family_id = $1 AND s.kind IN ('message', 'diary') AND s.status = 'active'
+`
+
+func readSource(row *sql.Row) (sourceRecord, error) {
+	var record sourceRecord
+	err := row.Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text,
+		&record.OccurredFrom, &record.OccurredTo, &record.SavedAt)
+	return record, err
+}
+
+func writeSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, status int, record sourceRecord, err error) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		profileError(w, r, http.StatusNotFound, "source_not_found")
+	case err != nil:
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+	case tx.Commit() != nil:
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+	default:
+		record.SavedAt = record.SavedAt.UTC()
+		httpx.WriteJsonCtx(r.Context(), w, status, record)
+	}
+}
+
+func insertRevision(ctx context.Context, tx *sql.Tx, familyID string, record *sourceRecord) error {
+	return tx.QueryRowContext(ctx, `
+		WITH advance AS (
+			UPDATE familyup.families SET input_seq = input_seq + 1 WHERE id = $1
+			RETURNING input_seq
+		)
+		INSERT INTO familyup.source_revisions (family_id, source_id, revision, body, occurred_from, occurred_to, input_seq)
+		SELECT $1, $2, $3, $4, nullif($5, '')::date, nullif($6, '')::date, input_seq FROM advance
+		RETURNING saved_at
+	`, familyID, record.ID, record.Revision, record.Text, record.OccurredFrom, record.OccurredTo).Scan(&record.SavedAt)
+}
+
+func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
+	var input sourceCreate
+	key := r.Header.Get("Idempotency-Key")
+	if !sourceKey.MatchString(key) || !decodeSource(r, &input) || !input.valid() ||
+		(input.Entry != "advisor" && input.Entry != "diary") {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ctx := r.Context()
+	record, err := readSource(tx.QueryRowContext(ctx, sourceFields+" AND s.request_key = $2 AND r.revision = 1", familyID, key))
+	switch {
+	case err == nil:
+		if record.sourceBody != input.sourceBody || record.Entry != input.Entry {
+			profileError(w, r, http.StatusConflict, "key_conflict")
+			return
+		}
+		writeSource(w, r, tx, http.StatusOK, record, nil)
+		return
+	case !errors.Is(err, sql.ErrNoRows):
+		writeSource(w, r, tx, http.StatusOK, record, err)
+		return
+	}
+
+	kind := "message"
+	if input.Entry == "diary" {
+		kind = "diary"
+	}
+	record = sourceRecord{sourceBody: input.sourceBody, Entry: input.Entry, ReporterID: userID, Revision: 1}
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO familyup.sources (family_id, reporter_id, kind, request_key, current_revision)
+		VALUES ($1, $2, $3, $4, 1)
+		ON CONFLICT (family_id, request_key) DO NOTHING RETURNING id
+	`, familyID, userID, kind, key).Scan(&record.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		profileError(w, r, http.StatusConflict, "key_conflict")
+		return
+	}
+	if err == nil {
+		err = insertRevision(ctx, tx, familyID, &record)
+	}
+	writeSource(w, r, tx, http.StatusCreated, record, err)
+}
+
+func getSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	id := pathvar.Vars(r)["id"]
+	if !sourceID.MatchString(id) {
+		profileError(w, r, http.StatusNotFound, "source_not_found")
+		return
+	}
+	record, err := readSource(tx.QueryRowContext(r.Context(), sourceFields+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
+	writeSource(w, r, tx, http.StatusOK, record, err)
+}
+
+func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	id := pathvar.Vars(r)["id"]
+	if !sourceID.MatchString(id) {
+		profileError(w, r, http.StatusNotFound, "source_not_found")
+		return
+	}
+	var input sourceEdit
+	if !decodeSource(r, &input) || !input.valid() || input.ExpectedRevision < 1 {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ctx := r.Context()
+	record, err := readSource(tx.QueryRowContext(ctx, sourceFields+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
+	if err != nil {
+		writeSource(w, r, tx, http.StatusOK, record, err)
+		return
+	}
+	if record.sourceBody == input.sourceBody &&
+		(input.ExpectedRevision == record.Revision || input.ExpectedRevision == record.Revision-1) {
+		writeSource(w, r, tx, http.StatusOK, record, nil)
+		return
+	}
+	if input.ExpectedRevision != record.Revision {
+		profileError(w, r, http.StatusConflict, "revision_conflict")
+		return
+	}
+	record.sourceBody = input.sourceBody
+	record.Revision++
+	err = insertRevision(ctx, tx, familyID, &record)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE familyup.sources SET current_revision = $3 WHERE family_id = $1 AND id = $2`,
+			familyID, id, record.Revision)
+	}
+	writeSource(w, r, tx, http.StatusOK, record, err)
+}
