@@ -32,11 +32,15 @@ func process(ctx context.Context, queue family.Queue, workerID string) (bool, er
 	}
 	handleCtx, cancel := context.WithTimeout(ctx, queue.LeaseDuration)
 	defer cancel()
-	if claim.Type != "extract_message" && claim.Type != "extract_diary" {
-		_, err := queue.DiscardStale(ctx, claim, "unsupported_job")
+	switch claim.Type {
+	case "extract_message", "extract_diary":
+		err = family.ExtractEvents(handleCtx, queue.DB, claim)
+	case "organize_cognition":
+		err = family.OrganizeCognition(handleCtx, queue.DB, claim)
+	default:
+		_, err = queue.DiscardStale(ctx, claim, "unsupported_job")
 		return true, err
 	}
-	err = family.ExtractEvents(handleCtx, queue.DB, claim)
 	switch {
 	case err == nil, errors.Is(err, family.ErrStaleLease):
 		return true, nil
@@ -69,7 +73,18 @@ func main() {
 		}
 		defer db.Close()
 		queue := family.Queue{DB: db, LeaseDuration: *lease}
+		var nextSchedule time.Time
 		for ctx.Err() == nil {
+			now := time.Now()
+			if !now.Before(nextSchedule) {
+				scheduleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := family.ScheduleCognition(scheduleCtx, db, now)
+				cancel()
+				nextSchedule = now.Add(time.Minute)
+				if err != nil && ctx.Err() == nil {
+					log.Print("cognition scheduling failed")
+				}
+			}
 			worked, err := process(ctx, queue, "familyup-worker")
 			if err != nil && ctx.Err() == nil {
 				log.Print("worker operation failed")

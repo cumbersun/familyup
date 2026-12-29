@@ -27,6 +27,7 @@ type cognitionBlock struct {
 }
 
 type cognitionDocument struct {
+	Version       int64            `json:"version"`
 	SchemaVersion int              `json:"schemaVersion"`
 	Epoch         int64            `json:"invalidationEpoch"`
 	InputSeq      int64            `json:"inputSeq"`
@@ -34,13 +35,56 @@ type cognitionDocument struct {
 	Manifest      []cognitionBlock `json:"manifest"`
 }
 
-func cognitionPreview(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
-	document, err := buildCognition(r.Context(), tx, familyID)
-	if err != nil || tx.Commit() != nil {
+func readCognition(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	ctx := r.Context()
+	var version int64
+	var published []byte
+	err := tx.QueryRowContext(ctx, `
+		SELECT f.current_cognition_version, coalesce(v.manifest, '[]'::jsonb)
+		FROM familyup.families f
+		LEFT JOIN familyup.cognition_versions v ON v.family_id = f.id AND v.version = f.current_cognition_version
+		WHERE f.id = $1 AND f.status = 'active'
+	`, familyID).Scan(&version, &published)
+	if err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	httpx.WriteJsonCtx(r.Context(), w, http.StatusOK, document)
+	doc, err := buildCognition(ctx, tx, familyID)
+	var previous []cognitionBlock
+	if err != nil || json.Unmarshal(published, &previous) != nil || tx.Commit() != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	doc.Version = version
+	doc.Manifest = effectivePublishedBlocks(previous, doc.Manifest)
+	doc.Markdown = renderCognition(doc.Manifest)
+	httpx.WriteJsonCtx(ctx, w, http.StatusOK, doc)
+}
+
+func effectivePublishedBlocks(published, current []cognitionBlock) []cognitionBlock {
+	currentRefs := make(map[string]map[cognitionSource]bool, len(current))
+	for _, block := range current {
+		refs := make(map[cognitionSource]bool, len(block.Sources))
+		for _, ref := range block.Sources {
+			refs[ref] = true
+		}
+		currentRefs[block.ID] = refs
+	}
+	result := make([]cognitionBlock, 0, len(published))
+	for _, block := range published {
+		refs := currentRefs[block.ID]
+		var effective []cognitionSource
+		for _, ref := range block.Sources {
+			if refs[ref] {
+				effective = append(effective, ref)
+			}
+		}
+		if len(effective) != 0 {
+			block.Sources = effective
+			result = append(result, block)
+		}
+	}
+	return result
 }
 
 func buildCognition(ctx context.Context, tx *sql.Tx, familyID string) (cognitionDocument, error) {
