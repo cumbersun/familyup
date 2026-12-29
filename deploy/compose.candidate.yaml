@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: familyup
+      POSTGRES_USER: familyup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in env}
+    volumes:
+      - familyup-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "familyup", "-d", "familyup"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    entrypoint: ["/usr/local/bin/familyup-migrate", "up"]
+    environment:
+      DATABASE_URL: postgres://familyup:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/familyup?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    restart: unless-stopped
+    command: ["-host", "0.0.0.0", "-port", "8080"]
+    ports:
+      - "127.0.0.1:${FAMILYUP_API_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://familyup:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/familyup?sslmode=disable
+      FAMILYUP_LLM_PROVIDER: ${FAMILYUP_LLM_PROVIDER:-mock}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-meta/llama-3.3-70b-instruct}
+      FAMILYUP_LLM_TIMEOUT: ${FAMILYUP_LLM_TIMEOUT:-30s}
+      FAMILYUP_STT_PROVIDER: ${FAMILYUP_STT_PROVIDER:-mock}
+      FAMILYUP_STT_API_KEY: ${FAMILYUP_STT_API_KEY:-}
+      FAMILYUP_STT_BASE_URL: ${FAMILYUP_STT_BASE_URL:-}
+      FAMILYUP_STT_MODEL: ${FAMILYUP_STT_MODEL:-whisper-1}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/familyup-worker"]
+    environment:
+      DATABASE_URL: postgres://familyup:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/familyup?sslmode=disable
+      FAMILYUP_LLM_PROVIDER: ${FAMILYUP_LLM_PROVIDER:-mock}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-meta/llama-3.3-70b-instruct}
+      FAMILYUP_LLM_TIMEOUT: ${FAMILYUP_LLM_TIMEOUT:-30s}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  familyup-pgdata:

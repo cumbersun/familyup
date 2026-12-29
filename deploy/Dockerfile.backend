@@ -1,0 +1,18 @@
+FROM golang:1.25-alpine AS builder
+WORKDIR /src
+COPY apps/backend/go.mod apps/backend/go.sum ./
+RUN go mod download
+COPY apps/backend/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -o /out/familyup-api ./cmd/api \
+ && CGO_ENABLED=0 GOOS=linux go build -o /out/familyup-worker ./cmd/worker \
+ && CGO_ENABLED=0 GOOS=linux go build -o /out/familyup-migrate ./cmd/migrate \
+ && CGO_ENABLED=0 GOOS=linux go build -o /out/familyup-llmprobe ./cmd/llmprobe \
+ && CGO_ENABLED=0 GOOS=linux go build -o /out/familyup-replay-deletions ./cmd/replay-deletions
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata \
+ && adduser -D -u 10001 familyup
+COPY --from=builder /out/* /usr/local/bin/
+USER familyup
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/familyup-api"]
