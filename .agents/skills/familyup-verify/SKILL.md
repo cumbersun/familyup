@@ -23,4 +23,6 @@ description: 为 FamilyUp 的基线、复现、测试、构建和验收派发 Su
 
 - PASS 需有满足预期的实际结果。FAIL 表示执行结果偏离预期。BLOCKED 表示执行条件不足。NOT RUN 表示未执行并附原因。静态审查及历史绿灯仅作为辅助证据。
 - 按 [移动规则](../../rules/mobile-rule.md) 派发实际设备或模拟器场景。设备不可用时，该场景记 BLOCKED，构建和其他测试独立计结果。已明确约定的用户手验按原计划列步骤、预期和待反馈状态。
-- 回传报告给实施、排障或审查。当前必需场景通过后，由主 Agent 按 [交付步骤](../../workflows/issue-lifecycle.md#通过验证后交付) 提交、推送和标记待审。关闭 Issue 前由 [familyup-close-issue](../familyup-close-issue/SKILL.md) 核对实际验收。
+- 实施后的交付验证，Subagent 给出总体结论。当前必需场景全部通过且无阻断发现为 `PASS`；必需场景实测失败为 `REJECT`；必需证据无法取得或尚不完整为 `BLOCKED`。总体结论与逐场景状态分别记录。已明确批准延后的场景保持原状态。
+- 主 Agent 复核验证结论与受验版本，并按 [Issue 评论模板](../../templates/acceptance.md#issue-验证结论评论) 和 [交付步骤](../../workflows/issue-lifecycle.md#通过验证后交付) 发布交付验证结论。澄清预检、基线与诊断过程中的单项结果直接用于阶段交接。
+- 关闭 Issue 前由 [familyup-close-issue](../familyup-close-issue/SKILL.md) 核对完整验收。
