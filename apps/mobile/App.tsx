@@ -14,7 +14,8 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { checkHealth } from './health';
-import { AuthError, checkSession, logout, type Session } from './auth';
+import { AuthError, logout, requestProfile, type ProfileState, type Session } from './auth';
+import { ProfileForm } from './ProfileForm';
 import { SignIn } from './SignIn';
 
 const statusText = {
@@ -81,37 +82,55 @@ const tabs = [
 type Tab = typeof tabs[number]['id'];
 
 function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (message: string) => void }) {
+  const [profileState, setProfileState] = useState<ProfileState | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [profileAttempt, setProfileAttempt] = useState(0);
+  const [editing, setEditing] = useState(false);
   const [logoutState, setLogoutState] = useState<'idle' | 'busy' | 'failed'>('idle');
   const pendingLogout = useRef<AbortController | null>(null);
+  const cancelProfileCheck = useRef<(() => void) | null>(null);
 
   useEffect(() => () => pendingLogout.current?.abort(), []);
 
   useEffect(() => {
-    let cancelCheck: (() => void) | undefined;
+    if (editing) return;
     function verifySession() {
-      cancelCheck?.();
+      cancelProfileCheck.current?.();
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      cancelCheck = () => {
+      const timeout = setTimeout(() => {
+        setLoadFailed(true);
+        controller.abort();
+      }, 8000);
+      cancelProfileCheck.current = () => {
         clearTimeout(timeout);
         controller.abort();
       };
-      void checkSession(session.token, controller.signal).catch((error: unknown) => {
-        if (!controller.signal.aborted && error instanceof AuthError && error.status === 401) {
+      void requestProfile(session.token, controller.signal).then(result => {
+        if (!controller.signal.aborted) {
+          setProfileState(result);
+          setLoadFailed(false);
+        }
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof AuthError && error.status === 401) {
           onSignOut('会话已失效，请重新登录。');
+        } else {
+          setLoadFailed(true);
         }
       }).finally(() => clearTimeout(timeout));
     }
+    verifySession();
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') verifySession();
     });
     const timer = setInterval(verifySession, 60_000);
     return () => {
-      cancelCheck?.();
+      cancelProfileCheck.current?.();
+      cancelProfileCheck.current = null;
       subscription.remove();
       clearInterval(timer);
     };
-  }, [session, onSignOut]);
+  }, [session, onSignOut, editing, profileAttempt]);
 
   async function signOut() {
     if (pendingLogout.current) return;
@@ -130,14 +149,18 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
       }
     } finally {
       clearTimeout(timeout);
+      pendingLogout.current = null;
     }
   }
 
   const [tab, setTab] = useState<Tab>('advisor');
   const [composing, setComposing] = useState(false);
+  const setupRequired = !profileState?.consentGranted || !profileState.profile;
+  const guidanceAllowed = profileState?.profile?.personalizedGuidanceAllowed === true && !loadFailed;
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (editing || setupRequired) return false;
       if (composing) {
         setComposing(false);
         return true;
@@ -149,11 +172,43 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
       return false;
     });
     return () => subscription.remove();
-  }, [composing, tab]);
+  }, [composing, editing, setupRequired, tab]);
 
   return (
     <SafeAreaView style={styles.screen}>
-      {composing ? (
+      {!profileState ? (
+        <View style={styles.page}>
+          <Text accessibilityLiveRegion="polite">{loadFailed ? '资料读取失败，请重试。' : '正在读取资料…'}</Text>
+          {loadFailed && <Button title="重新读取" onPress={() => {
+            setLoadFailed(false);
+            setProfileAttempt(previous => previous + 1);
+          }} />}
+          {logoutState === 'failed' && <Text>退出失败，请检查网络后重试。</Text>}
+          <Button title="退出登录" disabled={logoutState === 'busy'} onPress={() => void signOut()} />
+        </View>
+      ) : setupRequired || editing ? (
+        <ProfileForm
+          key={profileState.policyVersion}
+          token={session.token}
+          state={profileState}
+          onSaved={result => {
+            cancelProfileCheck.current?.();
+            setProfileState(result);
+            setLoadFailed(false);
+            setEditing(false);
+          }}
+          onExpired={() => onSignOut('会话已失效，请重新登录。')}
+          onPolicyChanged={() => {
+            setProfileState(null);
+            setEditing(false);
+            setProfileAttempt(previous => previous + 1);
+          }}
+          exitLabel={setupRequired ? '退出登录' : '取消编辑'}
+          onExit={setupRequired ? () => void signOut() : () => setEditing(false)}
+          exitDisabled={logoutState === 'busy'}
+          exitFailed={logoutState === 'failed'}
+        />
+      ) : composing && guidanceAllowed ? (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.content}
@@ -183,7 +238,11 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
             {tab === 'advisor' && (
               <View style={styles.card}>
                 <Text accessibilityRole="header" style={styles.heading}>暂无咨询记录</Text>
-                <Button title="新咨询" onPress={() => setComposing(true)} />
+                {guidanceAllowed ? (
+                  <Button title="新咨询" onPress={() => setComposing(true)} />
+                ) : (
+                  <Text>{loadFailed ? '暂时无法确认资料，请联网后再试。' : '个性化指导适用于 3–6 岁儿童。你仍可访问日记和家庭资料。'}</Text>
+                )}
               </View>
             )}
             {tab === 'journal' && (
@@ -197,6 +256,12 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                   <Text accessibilityRole="header" style={styles.heading}>{session.username}</Text>
                   {logoutState === 'failed' && <Text accessibilityLiveRegion="polite">退出失败，请检查网络后重试。</Text>}
                   <Button title="退出登录" disabled={logoutState === 'busy'} onPress={() => void signOut()} />
+                </View>
+                <View style={styles.card}>
+                  <Text accessibilityRole="header" style={styles.heading}>主要儿童资料</Text>
+                  <Text>{profileState.profile?.ageYears} 岁</Text>
+                  {profileState.profile?.background ? <Text>{profileState.profile.background}</Text> : null}
+                  <Button title="编辑资料" onPress={() => setEditing(true)} />
                 </View>
                 <HealthScreen />
               </>

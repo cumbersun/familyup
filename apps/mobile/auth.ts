@@ -10,9 +10,9 @@ export class AuthError extends Error {
 
 async function request(
   path: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT',
   signal: AbortSignal,
-  credentials?: { username: string; password: string },
+  body?: object,
   token?: string,
 ) {
   if (!apiUrl) {
@@ -24,12 +24,12 @@ async function request(
   }
 
   const headers = new Headers();
-  if (credentials) headers.set('Content-Type', 'application/json');
+  if (body) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', 'Bearer ' + token);
   const response = await fetch(url.toString(), {
     method,
     headers,
-    body: credentials ? JSON.stringify(credentials) : undefined,
+    body: body ? JSON.stringify(body) : undefined,
     signal,
   });
   if (!response.ok) throw new AuthError(response.status);
@@ -55,6 +55,28 @@ export async function logout(token: string, signal: AbortSignal) {
   await request('/auth/logout', 'POST', signal, undefined, token);
 }
 
-export async function checkSession(token: string, signal: AbortSignal) {
-  await request('/auth/session', 'GET', signal, undefined, token);
+export type FamilyProfile = {
+  ageYears: number;
+  background: string;
+  personalizedGuidanceAllowed: boolean;
+};
+
+export type ProfileState = {
+  policyVersion: string;
+  consentGranted: boolean;
+  profile: FamilyProfile | null;
+};
+
+export type ProfileInput = { ageYears?: number; background: string; consentVersion?: string };
+
+export async function requestProfile(token: string, signal: AbortSignal, input?: ProfileInput): Promise<ProfileState> {
+  const response = await request('/family/profile', input ? 'PUT' : 'GET', signal, input, token);
+  const state = await response.json() as ProfileState;
+  if (!state || typeof state.policyVersion !== 'string' || typeof state.consentGranted !== 'boolean' ||
+    (state.profile !== null && (!state.profile || !Number.isInteger(state.profile.ageYears) ||
+      typeof state.profile.background !== 'string' ||
+      typeof state.profile.personalizedGuidanceAllowed !== 'boolean'))) {
+    throw new AuthError(503);
+  }
+  return state;
 }

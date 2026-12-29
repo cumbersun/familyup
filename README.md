@@ -53,7 +53,7 @@ go build -o /tmp/familyup-worker ./cmd/worker
    ```sh
    EXPO_PUBLIC_API_URL=http://10.0.2.2:8080 npm start --prefix apps/mobile
    ```
-3. 先按本页「本地 PostgreSQL」启动并迁移测试库，再带上同一 `DATABASE_URL` 启动 API。打开 App，用虚构账号注册并登录（例如账号 `demo-parent`，密码至少 12 个字符）。登录后默认进入「顾问」。切换到「我的」，在「服务连接」中应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
+3. 先按本页「本地 PostgreSQL」启动并迁移测试库，再带上同一 `DATABASE_URL` 启动 API。打开 App，用虚构账号注册并登录（例如账号 `demo-parent`，密码至少 12 个字符）。首次登录时确认测试资料授权，填入虚构儿童年龄（例如 4 岁），可留空家庭背景。保存后默认进入「顾问」。切换到「我的」，在「服务连接」中应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
 4. 将设备、系统版本和上述实际结果反馈到 [#1](https://github.com/cumbersun/familyup/issues/1)。
 
 ## 本地全量检查
@@ -73,7 +73,7 @@ go run ./cmd/migrate up
 go run ./cmd/migrate status
 ```
 
-首次迁移应输出 `schema version: 3`。已有版本 2 的库执行 `up` 会为既有账号补建家庭，保留其密码和会话。重复执行后版本保持为 3。当前版本执行 `go run ./cmd/migrate down` 会删除家庭和任务表及其数据，回到版本 2。仅在可丢弃的本地测试库中验证回退。
+首次迁移应输出 `schema version: 4`。版本 3 的库执行 `up` 会新增授权及主要儿童资料表。既有家庭登录后可完成首次设置。重复执行后版本保持为 4。执行 `go run ./cmd/migrate down` 会删除授权和资料表及其数据，回到版本 3。仅在可丢弃的本地测试库中验证回退。
 
 账号功能仅在 API 配置 `DATABASE_URL` 时开放。App 进程重启后需要重新登录。服务端会话 24 小时后到期，退出会立即撤销当前会话。局域网 HTTP 调试仅使用虚构账号，App 发布构建通过 HTTPS 访问认证接口。
 

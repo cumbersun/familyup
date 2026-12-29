@@ -20,7 +20,7 @@ type settings struct {
 }
 
 func Routes(db *sql.DB, sessions *auth.Service) []rest.Route {
-	return []rest.Route{
+	return append([]rest.Route{
 		{Method: http.MethodGet, Path: "/family", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
 			var current settings
 			err := db.QueryRowContext(r.Context(), `
@@ -45,7 +45,7 @@ func Routes(db *sql.DB, sessions *auth.Service) []rest.Route {
 			`, identity.UserID, input.Timezone).Scan(&current.ID, &current.Timezone)
 			writeSettings(w, r, current, err)
 		})},
-	}
+	}, profileRoutes(db, sessions)...)
 }
 
 func validTimezone(value string) bool {
