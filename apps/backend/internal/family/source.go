@@ -54,6 +54,7 @@ type sourceAction func(http.ResponseWriter, *http.Request, *sql.Tx, string, stri
 
 func sourceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 	return []rest.Route{
+		{Method: http.MethodGet, Path: "/diary", Handler: withSourceFamily(db, sessions, listDiary)},
 		{Method: http.MethodGet, Path: "/sources", Handler: withSourceFamily(db, sessions, listSources)},
 		{Method: http.MethodPost, Path: "/sources", Handler: withSourceFamily(db, sessions, createSource)},
 		{Method: http.MethodGet, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, getSource)},
@@ -124,13 +125,16 @@ func (body sourceBody) valid() bool {
 	return fromErr == nil && toErr == nil && from.Year() > 0 && !to.Before(from)
 }
 
-const sourceFields = `
-	SELECT s.id, s.reporter_id, CASE s.kind WHEN 'diary' THEN 'diary' ELSE 'advisor' END,
-	       r.revision, r.body, coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, ''), r.saved_at
+const sourceProjection = `s.id, s.reporter_id, CASE s.kind WHEN 'diary' THEN 'diary' ELSE 'advisor' END,
+	       r.revision, r.body, coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, ''), r.saved_at`
+
+const sourceFrom = `
 	FROM familyup.sources s JOIN familyup.source_revisions r
 	ON r.family_id = s.family_id AND r.source_id = s.id
 	WHERE s.family_id = $1 AND s.kind IN ('message', 'diary') AND s.status = 'active'
 `
+
+const sourceFields = "SELECT " + sourceProjection + sourceFrom
 
 const effectiveSourceFilter = `
 	  AND NOT EXISTS (

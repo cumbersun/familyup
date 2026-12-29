@@ -15,6 +15,7 @@ import { AuthError, logout, requestProfile, type ProfileState, type Session } fr
 import { ProfileForm } from './ProfileForm';
 import { SignIn } from './SignIn';
 import { AdvisorScreen } from './AdvisorScreen';
+import { confirmDiscard, DiaryScreen } from './DiaryScreen';
 
 const statusText = {
   pending: '正在检查 API…',
@@ -152,13 +153,14 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   }
 
   const [tab, setTab] = useState<Tab>('advisor');
+  const [diaryDirty, setDiaryDirty] = useState(false);
   const setupRequired = !profileState?.consentGranted || !profileState.profile;
   const guidanceAllowed = profileState?.profile?.personalizedGuidanceAllowed === true && !loadFailed;
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (editing || setupRequired) return false;
-      if (tab !== 'advisor') {
+      if (tab === 'profile') {
         setTab('advisor');
         return true;
       }
@@ -203,18 +205,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         />
       ) : (
         <>
-          {tab === 'advisor' ? <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} /> : (
-          <ScrollView key={tab} style={styles.content} contentContainerStyle={styles.page}>
-            <Text accessibilityRole="header" style={styles.title}>
-              {tabs.find(item => item.id === tab)?.label}
-            </Text>
-            {tab === 'journal' && (
-              <View style={styles.card}>
-                <Text accessibilityRole="header" style={styles.heading}>暂无日记记录</Text>
-              </View>
-            )}
-            {tab === 'profile' && (
-              <>
+          {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} />}
+          {tab === 'journal' && <DiaryScreen token={session.token} onDirtyChange={setDiaryDirty} onExit={() => setTab('advisor')} />}
+          {tab === 'profile' && (
+            <ScrollView key={tab} style={styles.content} contentContainerStyle={styles.page}>
+                <Text accessibilityRole="header" style={styles.title}>
+                  {tabs.find(item => item.id === tab)?.label}
+                </Text>
                 <View style={styles.card}>
                   <Text accessibilityRole="header" style={styles.heading}>{session.username}</Text>
                   {logoutState === 'failed' && <Text accessibilityLiveRegion="polite">退出失败，请检查网络后重试。</Text>}
@@ -227,9 +224,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                   <Button title="编辑资料" onPress={() => setEditing(true)} />
                 </View>
                 <HealthScreen />
-              </>
-            )}
-          </ScrollView>
+            </ScrollView>
           )}
           <View style={styles.tabBar}>
             {tabs.map(item => (
@@ -238,7 +233,11 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 accessibilityRole="tab"
                 accessibilityState={{ selected: tab === item.id }}
                 style={[styles.tab, tab === item.id && styles.selectedTab]}
-                onPress={() => setTab(item.id)}
+                onPress={() => {
+                  if (item.id === tab) return;
+                  if (diaryDirty) confirmDiscard(() => setTab(item.id));
+                  else setTab(item.id);
+                }}
               >
                 <Text style={[styles.tabLabel, tab === item.id && styles.selectedLabel]}>
                   {item.label}
