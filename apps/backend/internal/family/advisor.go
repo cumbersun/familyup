@@ -42,6 +42,7 @@ func AdvisorRoutesWithKnowledge(db *sql.DB, sessions *auth.Service, provider llm
 	return []rest.Route{
 		{Method: http.MethodGet, Path: "/advisor/conversations", Handler: withSourceFamily(db, sessions, listAdvisorConversations)},
 		{Method: http.MethodPost, Path: "/advisor/conversations", Handler: withSourceFamily(db, sessions, createAdvisorConversation)},
+		{Method: http.MethodDelete, Path: "/advisor/conversations/:id", Handler: withSourceFamily(db, sessions, deleteAdvisorConversation)},
 		{Method: http.MethodGet, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, listAdvisorMessages)},
 		{Method: http.MethodPost, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, saveAdvisorMessage)},
 		{Method: http.MethodPost, Path: "/advisor/messages/:id/reply", Handler: withSourceFamily(db, sessions, replyToAdvisorMessage(db, provider, library))},

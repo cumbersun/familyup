@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { BackHandler, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, BackHandler, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   createConversation, listConversations, listMessages, requestReply, saveMessage,
   type Conversation, type Message,
 } from './advisor';
 import { readCognitionSource } from './cognition';
+import { deleteConversation } from './governance';
 
 function requestKey() {
   return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -219,6 +220,24 @@ export function AdvisorScreen({
       <View style={styles.controls}>
         <Button title="返回顾问" disabled={busy} onPress={() => openConversation(null)} />
         <Text accessibilityRole="header" style={styles.title}>{active.title}</Text>
+        <Button title="删除咨询" color="#a33" disabled={busy} onPress={() => {
+          const targetId = active.id;
+          Alert.alert('删除咨询', '删除后该咨询及关联回复将被失效和清理，确认删除吗？', [
+            { text: '取消', style: 'cancel' },
+            {
+              text: '确认删除',
+              style: 'destructive',
+              onPress: () => void run(async signal => {
+                await deleteConversation(token, signal, targetId);
+                if (!signal.aborted) {
+                  setConversations(previous => previous.filter(item => item.id !== targetId));
+                  openConversation(null);
+                  setReload(previous => previous + 1);
+                }
+              }, '删除咨询失败，请检查网络后重试。'),
+            },
+          ]);
+        }} />
         {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
         {error ? <Button title="刷新消息" disabled={busy} onPress={refresh} /> : null}
       </View>

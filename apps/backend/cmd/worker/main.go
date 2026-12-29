@@ -40,6 +40,8 @@ func process(ctx context.Context, queue family.Queue, workerID string, simulated
 		err = family.AnalyzeDiary(handleCtx, queue.DB, claim, simulated)
 	case "organize_cognition":
 		err = family.OrganizeCognition(handleCtx, queue.DB, claim)
+	case "cleanup_deletion":
+		err = family.ProcessDeletionCleanup(handleCtx, queue.DB, claim)
 	default:
 		_, err = queue.DiscardStale(ctx, claim, "unsupported_job")
 		return true, err

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   BackHandler,
   Button,
@@ -18,6 +19,7 @@ import { AdvisorScreen } from './AdvisorScreen';
 import type { Conversation } from './advisor';
 import { confirmDiscard, DiaryScreen } from './DiaryScreen';
 import { CognitionScreen } from './CognitionScreen';
+import { deleteAccount, revokeConsent } from './governance';
 
 const statusText = {
   pending: '正在检查 API…',
@@ -88,10 +90,16 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [profileAttempt, setProfileAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const [logoutState, setLogoutState] = useState<'idle' | 'busy' | 'failed'>('idle');
+  const [governanceBusy, setGovernanceBusy] = useState(false);
+  const [governanceError, setGovernanceError] = useState('');
   const pendingLogout = useRef<AbortController | null>(null);
+  const pendingGovernance = useRef<AbortController | null>(null);
   const cancelProfileCheck = useRef<(() => void) | null>(null);
 
-  useEffect(() => () => pendingLogout.current?.abort(), []);
+  useEffect(() => () => {
+    pendingLogout.current?.abort();
+    pendingGovernance.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (editing) return;
@@ -151,6 +159,28 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
     } finally {
       clearTimeout(timeout);
       pendingLogout.current = null;
+    }
+  }
+
+  async function runGovernance(action: (signal: AbortSignal) => Promise<void>, failure: string) {
+    if (pendingGovernance.current) return;
+    const controller = new AbortController();
+    pendingGovernance.current = controller;
+    setGovernanceBusy(true);
+    setGovernanceError('');
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      await action(controller.signal);
+    } catch (error) {
+      if (error instanceof AuthError && error.status === 401) {
+        onSignOut('会话已失效，请重新登录。');
+      } else if (!controller.signal.aborted) {
+        setGovernanceError(failure);
+      }
+    } finally {
+      clearTimeout(timeout);
+      pendingGovernance.current = null;
+      setGovernanceBusy(false);
     }
   }
 
@@ -233,6 +263,42 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 </View>
                 <View style={styles.card}>
                   <Button title="家庭认知" onPress={() => setShowCognition(true)} />
+                </View>
+                <View style={styles.card}>
+                  <Text accessibilityRole="header" style={styles.heading}>数据与隐私管理</Text>
+                  {governanceError ? <Text accessibilityLiveRegion="polite">{governanceError}</Text> : null}
+                  <Button title="撤回 AI 授权" disabled={governanceBusy} onPress={() => {
+                    Alert.alert('撤回 AI 授权', '撤回后将立即停止 AI 建议、分析与整理，确认撤回吗？', [
+                      { text: '取消', style: 'cancel' },
+                      {
+                        text: '确认撤回',
+                        style: 'destructive',
+                        onPress: () => void runGovernance(async signal => {
+                          await revokeConsent(session.token, signal);
+                          if (!signal.aborted) {
+                            setLinkedConversation(undefined);
+                            setShowCognition(false);
+                            setProfileState(previous => previous ? { ...previous, consentGranted: false } : null);
+                          }
+                        }, '撤回授权失败，请检查网络后重试。'),
+                      },
+                    ]);
+                  }} />
+                  <Button title="删除账号" color="#a33" disabled={governanceBusy} onPress={() => {
+                    Alert.alert('删除账号', '删除后将立即登出并排入数据清理队列，不可恢复，确认删除账号吗？', [
+                      { text: '取消', style: 'cancel' },
+                      {
+                        text: '确认删除账号',
+                        style: 'destructive',
+                        onPress: () => void runGovernance(async signal => {
+                          await deleteAccount(session.token, signal);
+                          if (!signal.aborted) {
+                            onSignOut('账号已提交删除并退出登录。');
+                          }
+                        }, '删除账号失败，请检查网络后重试。'),
+                      },
+                    ]);
+                  }} />
                 </View>
                 <HealthScreen />
             </ScrollView>

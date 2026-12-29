@@ -10,7 +10,7 @@ export class AuthError extends Error {
 
 export async function request(
   path: string,
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   signal: AbortSignal,
   body?: object,
   token?: string,

@@ -6,6 +6,7 @@ import {
   checkDiary, listDiary, openDiaryConversation, readDiary, readDiaryAnalysis, saveDiary, startDiaryAnalysis,
   type DiaryAnalysis, type DiaryEntry,
 } from './diary';
+import { deleteDiary } from './governance';
 import { requestMicrophoneAccess, transcribeDiaryAudio } from './speech';
 
 export function DiaryScreen({
@@ -301,6 +302,27 @@ export function DiaryScreen({
           if (!signal.aborted) onContinue(conversation);
         }, '暂时无法打开对话，请重试。')} />
         <Button title="编辑日记" disabled={busy} onPress={() => edit(current)} />
+        <Button title="删除日记" color="#a33" disabled={busy} onPress={() => {
+          Alert.alert('删除日记', '删除后该日记及关联分析将被失效和清理，确认删除吗？', [
+            { text: '取消', style: 'cancel' },
+            {
+              text: '确认删除',
+              style: 'destructive',
+              onPress: () => void run(async signal => {
+                await deleteDiary(token, signal, current.id);
+                if (!signal.aborted) {
+                  setEntries(previous => previous.filter(item => item.id !== current.id));
+                  setActive(null);
+                  setAnalysis(null);
+                  setCheck(null);
+                  setNotice('');
+                  setLoading(true);
+                  setPage('list');
+                }
+              }, '删除日记失败，请检查网络后重试。'),
+            },
+          ]);
+        }} />
       </ScrollView>
     );
   }

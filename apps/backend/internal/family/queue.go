@@ -85,7 +85,7 @@ func (q Queue) Claim(ctx context.Context, workerID string) (Claim, error) {
 		WHERE ((j.status = 'pending' AND j.run_after <= now()) OR
 		       (j.status = 'running' AND j.lease_until <= now()))
 		  AND j.attempts < j.max_attempts
-		  AND EXISTS (SELECT 1 FROM familyup.families f WHERE f.id = j.family_id AND f.status = 'active')
+		  AND (j.type = 'cleanup_deletion' OR EXISTS (SELECT 1 FROM familyup.families f WHERE f.id = j.family_id AND f.status = 'active'))
 		ORDER BY j.run_after, j.created_at, j.id
 		FOR UPDATE SKIP LOCKED LIMIT 1
 	`).Scan(&claim.ID, &claim.FamilyID, &claim.Type, &claim.Payload, &claim.Attempts, &claim.MaxAttempts)

@@ -376,6 +376,10 @@ func withdrawSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
+	if _, err := recordDeletionAndEnqueue(ctx, tx, familyID, nil, "source", id, "manual_review_required"); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		return

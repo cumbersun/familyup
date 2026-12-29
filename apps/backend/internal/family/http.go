@@ -47,6 +47,7 @@ func Routes(db *sql.DB, sessions *auth.Service) []rest.Route {
 		})},
 	}
 	routes = append(routes, profileRoutes(db, sessions)...)
+	routes = append(routes, governanceRoutes(db, sessions)...)
 	return append(routes, sourceRoutes(db, sessions)...)
 }
 

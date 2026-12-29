@@ -1,0 +1,478 @@
+package family
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/cumbersun/familyup/apps/backend/internal/auth"
+	"github.com/zeromicro/go-zero/rest"
+	"github.com/zeromicro/go-zero/rest/httpx"
+	"github.com/zeromicro/go-zero/rest/pathvar"
+)
+
+type deletionRecord struct {
+	ID               string     `json:"id"`
+	TargetKind       string     `json:"targetKind"`
+	TargetID         string     `json:"targetId"`
+	Status           string     `json:"status"`
+	ThirdPartyStatus string     `json:"thirdPartyStatus"`
+	Attempts         int        `json:"attempts"`
+	LastError        string     `json:"lastError,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	CompletedAt      *time.Time `json:"completedAt,omitempty"`
+}
+
+func governanceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
+	return []rest.Route{
+		{Method: http.MethodPost, Path: "/family/consent/revoke", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+			revokeConsent(w, r, db, identity.UserID)
+		})},
+		{Method: http.MethodDelete, Path: "/family/account", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+			deleteAccount(w, r, db, identity.UserID)
+		})},
+		{Method: http.MethodGet, Path: "/family/deletions", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+			listDeletions(w, r, db, identity.UserID)
+		})},
+	}
+}
+
+func recordDeletionAndEnqueue(ctx context.Context, tx *sql.Tx, familyID string, userID *string, targetKind, targetID, thirdPartyStatus string) (string, error) {
+	var ledgerID string
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO familyup.deletion_ledger (family_id, user_id, target_kind, target_id, status, third_party_status)
+		VALUES ($1, $2, $3, $4, 'pending', $5)
+		RETURNING id
+	`, familyID, userID, targetKind, targetID, thirdPartyStatus).Scan(&ledgerID)
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(struct {
+		LedgerID string `json:"ledgerId"`
+	}{LedgerID: ledgerID})
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO familyup.jobs (family_id, type, dedupe_key, payload)
+		VALUES ($1, 'cleanup_deletion', $2, $3)
+		ON CONFLICT (family_id, type, dedupe_key) DO NOTHING
+	`, familyID, "cleanup:"+ledgerID, payload); err != nil {
+		return "", err
+	}
+	return ledgerID, nil
+}
+
+func deleteAdvisorConversation(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	id := advisorConversationID(w, r, tx, familyID)
+	if id == "" {
+		return
+	}
+	ctx := r.Context()
+
+	// Withdraw all active sources belonging to this conversation.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT m.source_id FROM familyup.advisor_messages m
+		JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
+		WHERE m.family_id = $1 AND m.conversation_id = $2
+	`, familyID, id)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	var sourceIDs []string
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			rows.Close()
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		sourceIDs = append(sourceIDs, sid)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.sources SET status = 'withdrawn'
+		WHERE family_id = $1 AND id IN (
+			SELECT source_id FROM familyup.advisor_messages WHERE family_id = $1 AND conversation_id = $2
+		)
+	`, familyID, id); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	for _, sid := range sourceIDs {
+		if _, err := RecordInvalidation(ctx, tx, familyID, "source", sid, nil, "deleted"); err != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.conversations WHERE family_id = $1 AND id = $2`, familyID, id); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE familyup.families SET input_seq = input_seq + 1, invalidation_epoch = invalidation_epoch + 1 WHERE id = $1`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := recordDeletionAndEnqueue(ctx, tx, familyID, nil, "conversation", id, "manual_review_required"); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func revokeConsent(w http.ResponseWriter, r *http.Request, db *sql.DB, userID string) {
+	ctx := r.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	defer tx.Rollback()
+
+	var familyID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id FROM familyup.families WHERE owner_id = $1 AND status = 'active' FOR UPDATE
+	`, userID).Scan(&familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		profileError(w, r, http.StatusNotFound, "family_not_found")
+		return
+	}
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.consents SET revoked_at = now()
+		WHERE family_id = $1 AND policy_version = $2 AND revoked_at IS NULL
+	`, familyID, policyVersion); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE familyup.families SET input_seq = input_seq + 1 WHERE id = $1`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	epoch, err := RecordInvalidation(ctx, tx, familyID, "family", familyID, nil, "withdrawn")
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.jobs SET status = 'failed', last_error_code = 'consent_revoked', lease_token = NULL, lease_until = NULL, updated_at = now()
+		WHERE family_id = $1 AND status IN ('pending', 'running') AND type <> 'cleanup_deletion'
+	`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	ledgerID, err := recordDeletionAndEnqueue(ctx, tx, familyID, &userID, "consent", familyID, "not_applicable")
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	httpx.WriteJsonCtx(ctx, w, http.StatusOK, map[string]any{
+		"revoked":           true,
+		"invalidationEpoch": epoch,
+		"ledgerId":          ledgerID,
+	})
+}
+
+func deleteAccount(w http.ResponseWriter, r *http.Request, db *sql.DB, userID string) {
+	ctx := r.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	defer tx.Rollback()
+
+	var familyID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id FROM familyup.families WHERE owner_id = $1 AND status = 'active' FOR UPDATE
+	`, userID).Scan(&familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		profileError(w, r, http.StatusNotFound, "family_not_found")
+		return
+	}
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.families SET status = 'disabled', invalidation_epoch = invalidation_epoch + 1, input_seq = input_seq + 1
+		WHERE id = $1
+	`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.consents SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL
+	`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.sessions WHERE user_id = $1`, userID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.jobs SET status = 'failed', last_error_code = 'account_deleted', lease_token = NULL, lease_until = NULL, updated_at = now()
+		WHERE family_id = $1 AND status IN ('pending', 'running') AND type <> 'cleanup_deletion'
+	`, familyID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	ledgerID, err := recordDeletionAndEnqueue(ctx, tx, familyID, &userID, "account", familyID, "manual_review_required")
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	httpx.WriteJsonCtx(ctx, w, http.StatusOK, map[string]any{
+		"deleted":  true,
+		"ledgerId": ledgerID,
+	})
+}
+
+func listDeletions(w http.ResponseWriter, r *http.Request, db *sql.DB, userID string) {
+	ctx := r.Context()
+	var familyID string
+	err := db.QueryRowContext(ctx, `SELECT id FROM familyup.families WHERE owner_id = $1`, userID).Scan(&familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		profileError(w, r, http.StatusNotFound, "family_not_found")
+		return
+	}
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, target_kind, target_id, status, third_party_status, attempts, last_error, created_at, completed_at
+		FROM familyup.deletion_ledger
+		WHERE family_id = $1
+		ORDER BY created_at DESC LIMIT 50
+	`, familyID)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	defer rows.Close()
+	result := make([]deletionRecord, 0)
+	for rows.Next() {
+		var item deletionRecord
+		var completed sql.NullTime
+		if err := rows.Scan(&item.ID, &item.TargetKind, &item.TargetID, &item.Status,
+			&item.ThirdPartyStatus, &item.Attempts, &item.LastError, &item.CreatedAt, &completed); err != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		if completed.Valid {
+			t := completed.Time.UTC()
+			item.CompletedAt = &t
+		}
+		item.CreatedAt = item.CreatedAt.UTC()
+		result = append(result, item)
+	}
+	if rows.Err() != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	httpx.WriteJsonCtx(ctx, w, http.StatusOK, result)
+}
+
+// ProcessDeletionCleanup executes background derived-data and account cleanup tracked in deletion_ledger.
+func ProcessDeletionCleanup(ctx context.Context, db *sql.DB, claim Claim) error {
+	var payload struct {
+		LedgerID string `json:"ledgerId"`
+	}
+	if json.Unmarshal(claim.Payload, &payload) != nil || !sourceID.MatchString(payload.LedgerID) {
+		return ErrStaleSource
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var familyID, targetKind, targetID string
+	var userID sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT family_id, user_id::text, target_kind, target_id
+		FROM familyup.deletion_ledger WHERE id = $1 FOR UPDATE
+	`, payload.LedgerID).Scan(&familyID, &userID, &targetKind, &targetID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStaleSource
+	}
+	if err != nil {
+		return err
+	}
+
+	if err := applyDeletionEntry(ctx, tx, familyID, userID.String, targetKind, targetID); err != nil {
+		_, _ = tx.ExecContext(ctx, `
+			UPDATE familyup.deletion_ledger SET attempts = attempts + 1, status = 'failed', last_error = $2 WHERE id = $1
+		`, payload.LedgerID, "cleanup_error")
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE familyup.deletion_ledger
+		SET attempts = attempts + 1, status = 'completed', last_error = '', completed_at = now()
+		WHERE id = $1
+	`, payload.LedgerID); err != nil {
+		return err
+	}
+	// If the account was deleted, its jobs row was cascaded; otherwise mark job completed.
+	if targetKind != "account" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE familyup.jobs SET status = 'completed', lease_token = NULL, lease_until = NULL, updated_at = now()
+			WHERE id = $1 AND family_id = $2 AND lease_token = $3 AND status = 'running'
+		`, claim.ID, claim.FamilyID, claim.LeaseToken); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func applyDeletionEntry(ctx context.Context, tx *sql.Tx, familyID, userID, targetKind, targetID string) error {
+	switch targetKind {
+	case "source":
+		if _, err := tx.ExecContext(ctx, `UPDATE familyup.sources SET status = 'withdrawn' WHERE family_id = $1 AND id = $2`, familyID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.diary_analyses WHERE family_id = $1 AND source_id = $2`, familyID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.advisor_attempts WHERE family_id = $1 AND source_id = $2`, familyID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.event_sources WHERE family_id = $1 AND source_id = $2`, familyID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM familyup.growth_events e
+			WHERE e.family_id = $1 AND NOT EXISTS (
+				SELECT FROM familyup.event_sources es WHERE es.family_id = e.family_id AND es.event_id = e.id
+			)
+		`, familyID); err != nil {
+			return err
+		}
+	case "conversation":
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE familyup.sources SET status = 'withdrawn'
+			WHERE family_id = $1 AND id IN (SELECT source_id FROM familyup.advisor_messages WHERE family_id = $1 AND conversation_id = $2)
+		`, familyID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM familyup.advisor_attempts
+			WHERE family_id = $1 AND source_id IN (SELECT source_id FROM familyup.advisor_messages WHERE family_id = $1 AND conversation_id = $2)
+		`, familyID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.conversations WHERE family_id = $1 AND id = $2`, familyID, targetID); err != nil {
+			return err
+		}
+	case "consent":
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE familyup.consents SET revoked_at = coalesce(revoked_at, now()) WHERE family_id = $1
+		`, familyID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE familyup.jobs SET status = 'failed', last_error_code = 'consent_revoked', lease_token = NULL, lease_until = NULL, updated_at = now()
+			WHERE family_id = $1 AND status IN ('pending', 'running') AND type <> 'cleanup_deletion'
+		`, familyID); err != nil {
+			return err
+		}
+	case "account":
+		if userID != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.sessions WHERE user_id = $1`, userID); err != nil {
+				return err
+			}
+			// Deleting user cascades families, profiles, consents, sources, revisions, conversations, events, cognition, jobs.
+			// deletion_ledger has no FK to families/users so it survives for backup replay and audit.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.users WHERE id = $1`, userID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM familyup.families WHERE id = $1`, familyID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ReplayDeletionLedger re-applies all deletion_ledger constraints idempotently after a backup restore.
+func ReplayDeletionLedger(ctx context.Context, db *sql.DB) (int, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, family_id, coalesce(user_id::text, ''), target_kind, target_id
+		FROM familyup.deletion_ledger
+		ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type entry struct {
+		id, familyID, userID, kind, targetID string
+	}
+	var entries []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.id, &e.familyID, &e.userID, &e.kind, &e.targetID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		entries = append(entries, e)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return 0, rows.Err()
+	}
+
+	for _, e := range entries {
+		if err := applyDeletionEntry(ctx, tx, e.familyID, e.userID, e.kind, e.targetID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE familyup.deletion_ledger SET status = 'completed', completed_at = coalesce(completed_at, now()) WHERE id = $1
+		`, e.id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(entries), nil
+}
+
+// Exported helper for deleting a conversation id path variable safely in tests.
+var _ = pathvar.Vars
