@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "FamilyUp",
+    "slug": "familyup",
+    "platforms": ["android", "ios"],
+    "experiments": {
+      "reactCompiler": true
+    }
+  }
+}
