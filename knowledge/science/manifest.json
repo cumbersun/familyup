@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "candidateVersion": "2026-12-29.1",
+  "drafts": [
+    {"id": "early-development", "version": "0.1.0", "path": "drafts/development.md", "evidence": ["S24"]},
+    {"id": "emotion-coaching", "version": "0.1.0", "path": "drafts/emotion.md", "evidence": ["S07"]},
+    {"id": "guided-play", "version": "0.1.0", "path": "drafts/play.md", "evidence": ["S18"]},
+    {"id": "nonviolent-parenting", "version": "0.1.0", "path": "drafts/safety.md", "evidence": ["S01"]},
+    {"id": "coparenting", "version": "0.1.0", "path": "drafts/coparenting.md", "evidence": ["S35"]},
+    {"id": "combined-parenting-support", "version": "0.1.0", "path": "drafts/combined-support.md", "evidence": ["S12"]}
+  ],
+  "runtimePublished": []
+}

@@ -9,6 +9,7 @@
 | [`RFC.md`](RFC.md) | 技术决策、架构边界、数据模型、AI 工作流与实施顺序 | 草案 |
 | [`SCIENCE.md`](SCIENCE.md) | 科学框架、家庭成长认知模型与教育指导规范 | 草案 |
 | [`EVIDENCE.md`](EVIDENCE.md) | 研究证据账本、适用边界与产品追溯 | 草案 |
+| [科学资料候选集](../knowledge/science/INDEX.md) | 证据摘要、来源许可与运行时发布名单 | 待审查 |
 | [`VALIDATION.md`](VALIDATION.md) | 验证路线、评测规则、决策阈值与上线门槛 | 草案 |
 | [WBS.md](WBS.md) | 实施方案、工作包与验收追溯 | 草案 |
 
