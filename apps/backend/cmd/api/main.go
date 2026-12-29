@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
@@ -45,6 +46,8 @@ func main() {
 		sessions := auth.New(db)
 		server.AddRoutes(sessions.Routes())
 		server.AddRoutes(family.Routes(db, sessions))
+		provider := family.PrototypeProvider(strings.ToLower(strings.TrimSpace(os.Getenv("FAMILYUP_LLM_PROVIDER"))))
+		server.AddRoutes(family.SafetyRoutes(db, sessions, provider))
 	}
 	log.Printf("API listening on %s:%d", *host, *port)
 	server.Start()

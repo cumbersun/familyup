@@ -15,6 +15,7 @@ import (
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
 	"github.com/cumbersun/familyup/apps/backend/internal/family"
+	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/zeromicro/go-zero/rest/pathvar"
@@ -44,11 +45,15 @@ type queueFixture struct {
 	scope    family.Scope
 }
 
-func newQueueFixture(t *testing.T, db *sql.DB) queueFixture {
+func newQueueFixture(t *testing.T, db *sql.DB, safetyProviders ...llm.Provider) queueFixture {
 	t.Helper()
 	sessions := auth.New(db)
 	mux := http.NewServeMux()
-	for _, route := range append(sessions.Routes(), family.Routes(db, sessions)...) {
+	routes := append(sessions.Routes(), family.Routes(db, sessions)...)
+	if len(safetyProviders) > 0 {
+		routes = append(routes, family.SafetyRoutes(db, sessions, safetyProviders[0])...)
+	}
+	for _, route := range routes {
 		pattern := route.Method + " " + route.Path
 		handler := route.Handler
 		if strings.Contains(route.Path, ":id") {
