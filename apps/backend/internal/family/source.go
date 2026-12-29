@@ -55,6 +55,7 @@ type sourceAction func(http.ResponseWriter, *http.Request, *sql.Tx, string, stri
 func sourceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 	return []rest.Route{
 		{Method: http.MethodGet, Path: "/diary", Handler: withSourceFamily(db, sessions, listDiary)},
+		{Method: http.MethodGet, Path: "/family/cognition", Handler: withSourceFamily(db, sessions, cognitionPreview)},
 		{Method: http.MethodGet, Path: "/sources", Handler: withSourceFamily(db, sessions, listSources)},
 		{Method: http.MethodPost, Path: "/sources", Handler: withSourceFamily(db, sessions, createSource)},
 		{Method: http.MethodGet, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, getSource)},

@@ -12,7 +12,7 @@ import (
 var (
 	eventSentence    = regexp.MustCompile(`[^。！？!?\n]+[。！？!?]?`)
 	eventUncertain   = regexp.MustCompile(`[？?]|可能|也许|假如|如果|应该|建议|想要|可以|还没|不曾|没有|不再|会不会|怎么办|是否`)
-	eventObservation = regexp.MustCompile(`孩子.{0,12}(第一次|首次).{0,8}(自己|独立).{0,8}(穿衣|穿好衣服|穿上衣服)`)
+	eventObservation = regexp.MustCompile(`孩子.{0,12}(第一次|首次).{0,8}(自己|独立).{0,8}(穿衣|穿好衣服|穿上衣服)|孩子.{0,12}穿衣时.{0,8}(请求帮忙|请我帮忙|请老师帮忙)`)
 	eventPractice    = regexp.MustCompile(`(我|家长).{0,12}(试着|尝试|实际).{0,12}(少催促|减少催促|在旁等待|示范问候|共同阅读)`)
 	eventFeedback    = regexp.MustCompile(`(减少催促|少催促|在旁等待)后.{0,15}孩子.{0,12}(完成|开始|尝试|自己)`)
 )
