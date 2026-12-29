@@ -28,14 +28,16 @@ var prototypeRiskPatterns = []struct {
 }
 
 type safetyResult struct {
-	State          string            `json:"state"`
-	Code           string            `json:"code,omitempty"`
-	Notice         string            `json:"notice,omitempty"`
-	Reply          string            `json:"reply,omitempty"`
-	Simulated      bool              `json:"simulated"`
-	Revision       int64             `json:"revision"`
-	Epoch          int64             `json:"invalidationEpoch"`
-	ContextSources []cognitionSource `json:"contextSources,omitempty"`
+	State            string            `json:"state"`
+	Code             string            `json:"code,omitempty"`
+	Notice           string            `json:"notice,omitempty"`
+	Reply            string            `json:"reply,omitempty"`
+	Simulated        bool              `json:"simulated"`
+	Revision         int64             `json:"revision"`
+	Epoch            int64             `json:"invalidationEpoch"`
+	ContextSources   []cognitionSource `json:"contextSources,omitempty"`
+	ScienceCitations []scienceCitation `json:"scienceCitations,omitempty"`
+	KnowledgeVersion string            `json:"knowledgeVersion,omitempty"`
 }
 
 func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRecord, history ...llm.Message) safetyResult {
@@ -92,6 +94,12 @@ func safetyNotice(code string) string {
 		return "模拟安全分流：如持续担忧孩子的发育或健康，可联系适当的专业人员评估。"
 	case "generation_unavailable", "output_unverified", "safety_unavailable":
 		return "原文已保存，暂时无法提供经过检查的回复。可以稍后重试；如有紧迫危险，请联系当地紧急服务。"
+	case "science_no_match":
+		return "当前未检索到适龄且经审查的科学资料，暂不输出具体科学断言或引用；以下仅提供低风险一般性支持。"
+	case "science_unavailable":
+		return "科学资料检索受限或失败，暂不输出具体科学断言或引用；以下仅提供低风险一般性支持。"
+	case "citation_unverified":
+		return "科学引用校验未通过，已降级为低风险一般性支持，不输出未经核验的科学断言或引用。"
 	default:
 		return ""
 	}

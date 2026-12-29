@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
+	"github.com/cumbersun/familyup/apps/backend/internal/knowledge"
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 	"github.com/zeromicro/go-zero/rest"
 	"github.com/zeromicro/go-zero/rest/httpx"
@@ -34,12 +35,16 @@ type advisorMessage struct {
 }
 
 func AdvisorRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []rest.Route {
+	return AdvisorRoutesWithKnowledge(db, sessions, provider, defaultKnowledgeLibrary())
+}
+
+func AdvisorRoutesWithKnowledge(db *sql.DB, sessions *auth.Service, provider llm.Provider, library *knowledge.Library) []rest.Route {
 	return []rest.Route{
 		{Method: http.MethodGet, Path: "/advisor/conversations", Handler: withSourceFamily(db, sessions, listAdvisorConversations)},
 		{Method: http.MethodPost, Path: "/advisor/conversations", Handler: withSourceFamily(db, sessions, createAdvisorConversation)},
 		{Method: http.MethodGet, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, listAdvisorMessages)},
 		{Method: http.MethodPost, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, saveAdvisorMessage)},
-		{Method: http.MethodPost, Path: "/advisor/messages/:id/reply", Handler: withSourceFamily(db, sessions, replyToAdvisorMessage(db, provider))},
+		{Method: http.MethodPost, Path: "/advisor/messages/:id/reply", Handler: withSourceFamily(db, sessions, replyToAdvisorMessage(db, provider, library))},
 	}
 }
 
@@ -241,7 +246,7 @@ func saveAdvisorMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fami
 	writeAdvisor(w, r, tx, item, err)
 }
 
-func replyToAdvisorMessage(db *sql.DB, provider llm.Provider) sourceAction {
+func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge.Library) sourceAction {
 	return func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
 		id := pathvar.Vars(r)["id"]
 		if !sourceID.MatchString(id) {
@@ -335,6 +340,17 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider) sourceAction {
 					for _, source := range block.Sources {
 						result.ContextSources = append(result.ContextSources, cognitionSource{ID: source.SourceID, Revision: source.Revision})
 					}
+				}
+			}
+			if eligible && result.State == "completed" && result.Code == "" && needsScienceSearch(record.Text) {
+				outcome := retrieveScience(ctx, library, profile.Profile.AgeYears, record.Text, provider)
+				result.KnowledgeVersion = outcome.KnowledgeVersion
+				if outcome.Verified {
+					result.ScienceCitations = outcome.Citations
+				} else if outcome.Degraded {
+					result.Code = outcome.Code
+					result.ScienceCitations = nil
+					result.Reply = prototypeReply
 				}
 			}
 			if !eligible && result.Code == "" {

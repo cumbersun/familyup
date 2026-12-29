@@ -8,15 +8,18 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/cumbersun/familyup/apps/backend/internal/knowledge"
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
 type diaryAnalysis struct {
-	State       string `json:"state"`
-	Revision    int64  `json:"revision"`
-	Observation string `json:"observation,omitempty"`
-	Notice      string `json:"notice,omitempty"`
-	Simulated   bool   `json:"simulated,omitempty"`
+	State            string            `json:"state"`
+	Revision         int64             `json:"revision"`
+	Observation      string            `json:"observation,omitempty"`
+	Notice           string            `json:"notice,omitempty"`
+	Simulated        bool              `json:"simulated,omitempty"`
+	ScienceCitations []scienceCitation `json:"scienceCitations,omitempty"`
+	KnowledgeVersion string            `json:"knowledgeVersion,omitempty"`
 }
 
 func diaryWithEpoch(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID string) (sourceRecord, int64, bool) {
@@ -127,17 +130,24 @@ func openDiaryConversation(w http.ResponseWriter, r *http.Request, tx *sql.Tx, f
 }
 
 func AnalyzeDiary(ctx context.Context, db *sql.DB, claim Claim, simulated bool) error {
+	return AnalyzeDiaryWithKnowledge(ctx, db, claim, simulated, defaultKnowledgeLibrary())
+}
+
+func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, simulated bool, library *knowledge.Library) error {
 	var record sourceRecord
 	var epoch int64
+	var ageYears sql.NullInt64
 	err := db.QueryRowContext(ctx, `
-		SELECT a.source_id, a.source_revision, a.epoch, r.body
+		SELECT a.source_id, a.source_revision, a.epoch, r.body,
+		       p.age_years + extract(year FROM age((now() AT TIME ZONE f.timezone)::date, p.age_as_of))::integer
 		FROM familyup.diary_analyses a
 		JOIN familyup.families f ON f.id = a.family_id AND f.status = 'active' AND f.invalidation_epoch = a.epoch
+		LEFT JOIN familyup.profiles p ON p.family_id = f.id
 		JOIN familyup.sources s ON s.family_id = a.family_id AND s.id = a.source_id
 		    AND s.status = 'active' AND s.kind = 'diary' AND s.current_revision = a.source_revision
 		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
 		WHERE a.family_id = $1 AND a.job_id = $2
-	`, claim.FamilyID, claim.ID).Scan(&record.ID, &record.Revision, &epoch, &record.Text)
+	`, claim.FamilyID, claim.ID).Scan(&record.ID, &record.Revision, &epoch, &record.Text, &ageYears)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrStaleSource
 	}
@@ -151,6 +161,16 @@ func AnalyzeDiary(ctx context.Context, db *sql.DB, claim Claim, simulated bool) 
 		result.State, result.Notice, result.Simulated = safety.State, safetyNotice(safety.Code), true
 		if safety.Code == "" {
 			result.Observation = "模拟观察：这是一条家长报告。可以在当前对话中补充当时发生的事和孩子的反应。"
+			if needsScienceSearch(record.Text) && ageYears.Valid {
+				outcome := retrieveScience(ctx, library, int(ageYears.Int64), record.Text, nil)
+				result.KnowledgeVersion = outcome.KnowledgeVersion
+				if outcome.Verified {
+					result.ScienceCitations = outcome.Citations
+				} else if outcome.Degraded {
+					result.Notice = outcome.Notice
+					result.ScienceCitations = nil
+				}
+			}
 		}
 	}
 	encoded, err := json.Marshal(result)

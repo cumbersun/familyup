@@ -64,6 +64,10 @@ func Open() (*Library, error) {
 	return load(packaged)
 }
 
+func LoadFS(files fs.FS) (*Library, error) {
+	return load(files)
+}
+
 func (l *Library) Version() string {
 	return l.version
 }
