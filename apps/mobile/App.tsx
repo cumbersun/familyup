@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   BackHandler,
   Button,
   KeyboardAvoidingView,
@@ -13,6 +14,8 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { checkHealth } from './health';
+import { AuthError, checkSession, logout, type Session } from './auth';
+import { SignIn } from './SignIn';
 
 const statusText = {
   pending: '正在检查 API…',
@@ -77,7 +80,59 @@ const tabs = [
 
 type Tab = typeof tabs[number]['id'];
 
-function PageFrame() {
+function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (message: string) => void }) {
+  const [logoutState, setLogoutState] = useState<'idle' | 'busy' | 'failed'>('idle');
+  const pendingLogout = useRef<AbortController | null>(null);
+
+  useEffect(() => () => pendingLogout.current?.abort(), []);
+
+  useEffect(() => {
+    let cancelCheck: (() => void) | undefined;
+    function verifySession() {
+      cancelCheck?.();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      cancelCheck = () => {
+        clearTimeout(timeout);
+        controller.abort();
+      };
+      void checkSession(session.token, controller.signal).catch((error: unknown) => {
+        if (!controller.signal.aborted && error instanceof AuthError && error.status === 401) {
+          onSignOut('会话已失效，请重新登录。');
+        }
+      }).finally(() => clearTimeout(timeout));
+    }
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') verifySession();
+    });
+    const timer = setInterval(verifySession, 60_000);
+    return () => {
+      cancelCheck?.();
+      subscription.remove();
+      clearInterval(timer);
+    };
+  }, [session, onSignOut]);
+
+  async function signOut() {
+    if (pendingLogout.current) return;
+    const controller = new AbortController();
+    pendingLogout.current = controller;
+    setLogoutState('busy');
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      await logout(session.token, controller.signal);
+      onSignOut('');
+    } catch (error) {
+      if (error instanceof AuthError && error.status === 401) {
+        onSignOut('会话已失效，请重新登录。');
+      } else {
+        setLogoutState('failed');
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   const [tab, setTab] = useState<Tab>('advisor');
   const [composing, setComposing] = useState(false);
 
@@ -136,7 +191,16 @@ function PageFrame() {
                 <Text accessibilityRole="header" style={styles.heading}>暂无日记记录</Text>
               </View>
             )}
-            {tab === 'profile' && <HealthScreen />}
+            {tab === 'profile' && (
+              <>
+                <View style={styles.card}>
+                  <Text accessibilityRole="header" style={styles.heading}>{session.username}</Text>
+                  {logoutState === 'failed' && <Text accessibilityLiveRegion="polite">退出失败，请检查网络后重试。</Text>}
+                  <Button title="退出登录" disabled={logoutState === 'busy'} onPress={() => void signOut()} />
+                </View>
+                <HealthScreen />
+              </>
+            )}
           </ScrollView>
           <View style={styles.tabBar}>
             {tabs.map(item => (
@@ -160,9 +224,13 @@ function PageFrame() {
 }
 
 export default function App() {
+  const [auth, setAuth] = useState<{ session?: Session; message: string }>({ message: '' });
+
   return (
     <SafeAreaProvider>
-      <PageFrame />
+      {auth.session ? (
+        <PageFrame session={auth.session} onSignOut={message => setAuth(current => current.session === auth.session ? { message } : current)} />
+      ) : <SignIn message={auth.message} onLogin={session => setAuth({ session, message: '' })} />}
     </SafeAreaProvider>
   );
 }

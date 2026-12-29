@@ -53,7 +53,7 @@ go build -o /tmp/familyup-worker ./cmd/worker
    ```sh
    EXPO_PUBLIC_API_URL=http://10.0.2.2:8080 npm start --prefix apps/mobile
    ```
-3. 打开 App 后默认进入「顾问」。切换到「我的」，在「服务连接」中应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
+3. 先按本页「本地 PostgreSQL」启动并迁移测试库，再带上同一 `DATABASE_URL` 启动 API。打开 App，用虚构账号注册并登录（例如账号 `demo-parent`，密码至少 12 个字符）。登录后默认进入「顾问」。切换到「我的」，在「服务连接」中应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
 4. 将设备、系统版本和上述实际结果反馈到 [#1](https://github.com/cumbersun/familyup/issues/1)。
 
 ## 本地全量检查
@@ -73,7 +73,9 @@ go run ./cmd/migrate up
 go run ./cmd/migrate status
 ```
 
-首次迁移应输出 `schema version: 1`。重复执行 `up` 后版本保持为 1。`go run ./cmd/migrate down` 回退最近一次迁移，在当前版本会移除空的 `familyup` schema，版本变为 0。再次执行 `up` 可恢复。仅在可丢弃的本地测试库中验证回退。
+首次迁移应输出 `schema version: 2`。已有版本 1 的库执行 `up` 会新增账号和会话表，重复执行后版本保持为 2。当前版本执行 `go run ./cmd/migrate down` 会删除账号和会话表及其数据，回到版本 1。仅在可丢弃的本地测试库中验证回退。
+
+账号功能仅在 API 配置 `DATABASE_URL` 时开放。App 进程重启后需要重新登录。服务端会话 24 小时后到期，退出会立即撤销当前会话。局域网 HTTP 调试仅使用虚构账号，App 发布构建通过 HTTPS 访问认证接口。
 
 `docker compose down` 停止服务并保留数据卷。复用同一数据卷时，需要沿用初始化时的密码。请通过本地环境保存配置。需要从空库重建时，可使用另一个 Compose 项目名和空闲端口。
 

@@ -4,6 +4,12 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
+	"time"
+
+	"github.com/cumbersun/familyup/apps/backend/internal/auth"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/zeromicro/go-zero/rest"
 	"github.com/zeromicro/go-zero/rest/httpx"
@@ -27,6 +33,16 @@ func main() {
 			httpx.OkJsonCtx(r.Context(), w, map[string]string{"status": "ok"})
 		},
 	})
+	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
+		config, err := pgx.ParseConfig(databaseURL)
+		if err != nil {
+			log.Fatal("invalid DATABASE_URL")
+		}
+		config.ConnectTimeout = 5 * time.Second
+		db := stdlib.OpenDB(*config)
+		defer db.Close()
+		server.AddRoutes(auth.Routes(db))
+	}
 	log.Printf("API listening on %s:%d", *host, *port)
 	server.Start()
 }
