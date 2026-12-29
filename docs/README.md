@@ -1,0 +1,21 @@
+# 项目文档
+
+本目录集中保存 FamilyUp 的产品、技术、科学与验证文档。文档中的相对链接均以本目录为基准。
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [`PRODUCT-DISCOVERY.md`](PRODUCT-DISCOVERY.md) | 原始需求、方案演进、产品决策与未验证假设 | 基线 |
+| [`PRD.md`](PRD.md) | 产品定位、MVP 范围、功能需求、业务规则与验收标准 | 草案 |
+| [`RFC.md`](RFC.md) | 技术决策、架构边界、数据模型、AI 工作流与实施顺序 | 草案 |
+| [`SCIENCE.md`](SCIENCE.md) | 科学框架、家庭成长认知模型与教育指导规范 | 草案 |
+| [`EVIDENCE.md`](EVIDENCE.md) | 研究证据账本、适用边界与产品追溯 | 草案 |
+| [`VALIDATION.md`](VALIDATION.md) | 验证路线、评测规则、决策阈值与上线门槛 | 草案 |
+
+## 阅读顺序
+
+1. 先读 [`PRODUCT-DISCOVERY.md`](PRODUCT-DISCOVERY.md) 了解产品决策来源。
+2. 再读 [`PRD.md`](PRD.md) 和 [`SCIENCE.md`](SCIENCE.md) 确认产品与科学边界。
+3. 实施前阅读 [`RFC.md`](RFC.md) 与 [`VALIDATION.md`](VALIDATION.md)。
+4. 引用科学结论时回到 [`EVIDENCE.md`](EVIDENCE.md) 核对证据与限制。
+
+> 文档均处于设计或草案阶段，不表示产品已经实现，也不表示已通过科学、安全或合规评审。

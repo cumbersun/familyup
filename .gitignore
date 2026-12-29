@@ -1,0 +1,30 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Go
+/bin/
+dist/
+*.test
+*.out
+coverage.*
+
+# Node
+node_modules/
+.next/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Logs and local runtime files
+*.log
+tmp/
+.cache/
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
+.idea/
+.vscode/
