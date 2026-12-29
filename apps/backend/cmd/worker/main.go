@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"log"
 	"os"
@@ -24,23 +25,28 @@ func openDatabase(databaseURL string) (*sql.DB, error) {
 	return stdlib.OpenDB(*config), nil
 }
 
-type handler func(context.Context, family.Claim) error
-
-func process(ctx context.Context, queue family.Queue, workerID string, handle handler) (bool, error) {
+func process(ctx context.Context, queue family.Queue, workerID string) (bool, error) {
 	claim, err := queue.Claim(ctx, workerID)
 	if err != nil || claim.ID == "" {
 		return false, err
 	}
 	handleCtx, cancel := context.WithTimeout(ctx, queue.LeaseDuration)
 	defer cancel()
-	if err := handle(handleCtx, claim); err != nil {
-		if ctx.Err() != nil {
-			return true, ctx.Err()
-		}
-		_, retryErr := queue.Fail(ctx, claim, "handler_error")
-		return true, retryErr
+	if claim.Type != "extract_message" && claim.Type != "extract_diary" {
+		_, err := queue.DiscardStale(ctx, claim, "unsupported_job")
+		return true, err
 	}
-	_, err = queue.Complete(ctx, claim)
+	err = family.ExtractEvents(handleCtx, queue.DB, claim)
+	switch {
+	case err == nil, errors.Is(err, family.ErrStaleLease):
+		return true, nil
+	case ctx.Err() != nil:
+		return true, ctx.Err()
+	case errors.Is(err, family.ErrStaleSource), errors.Is(err, family.ErrFamilyInactive):
+		_, err = queue.DiscardStale(ctx, claim, "stale_source")
+	default:
+		_, err = queue.Fail(ctx, claim, "handler_error")
+	}
 	return true, err
 }
 
@@ -64,7 +70,7 @@ func main() {
 		defer db.Close()
 		queue := family.Queue{DB: db, LeaseDuration: *lease}
 		for ctx.Err() == nil {
-			worked, err := process(ctx, queue, "familyup-worker", func(context.Context, family.Claim) error { return nil })
+			worked, err := process(ctx, queue, "familyup-worker")
 			if err != nil && ctx.Err() == nil {
 				log.Print("worker operation failed")
 			}
