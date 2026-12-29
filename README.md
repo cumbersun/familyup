@@ -43,7 +43,7 @@ go build -o /tmp/familyup-worker ./cmd/worker
 /tmp/familyup-worker
 ```
 
-访问 `http://127.0.0.1:8080/healthz`，预期 HTTP 200 和 `{"status":"ok"}`。Worker 显示 `Worker started`，按 Ctrl+C 后显示 `Worker stopped` 并退出。数据库配置和迁移见 [#2](https://github.com/cumbersun/familyup/issues/2)。
+访问 `http://127.0.0.1:8080/healthz`，预期 HTTP 200 和 `{"status":"ok"}`。Worker 显示 `Worker started`，按 Ctrl+C 后显示 `Worker stopped` 并退出。数据库配置见[本地 PostgreSQL](#本地-postgresql)。
 
 ### App 手动验收
 
@@ -55,6 +55,23 @@ go build -o /tmp/familyup-worker ./cmd/worker
    ```
 3. 打开 App 后应显示「API 正常」。停止 API，点击「重新检查」，应显示「API 不可用」。重启 API 后再次点击，应恢复「API 正常」。
 4. 将设备、系统版本和上述实际结果反馈到 [#1](https://github.com/cumbersun/familyup/issues/1)。
+
+## 本地 PostgreSQL
+
+在 `apps/backend` 中运行以下命令。需要 Docker Compose 和 OpenSSL。命令为本地开发生成密码，并启动仅绑定到本机的 PostgreSQL 16。
+
+```sh
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export FAMILYUP_DB_PORT=5432
+export DATABASE_URL="postgres://familyup:${POSTGRES_PASSWORD}@127.0.0.1:${FAMILYUP_DB_PORT}/familyup?sslmode=disable"
+docker compose up -d --wait
+go run ./cmd/migrate up
+go run ./cmd/migrate status
+```
+
+首次迁移应输出 `schema version: 1`。重复执行 `up` 后版本保持为 1。`go run ./cmd/migrate down` 回退最近一次迁移，在当前版本会移除空的 `familyup` schema，版本变为 0。再次执行 `up` 可恢复。仅在可丢弃的本地测试库中验证回退。
+
+`docker compose down` 停止服务并保留数据卷。复用同一数据卷时，需要沿用初始化时的密码。请通过本地环境保存配置。需要从空库重建时，可使用另一个 Compose 项目名和空闲端口。
 
 ## 当前状态
 
