@@ -4,6 +4,7 @@ import {
   createConversation, listConversations, listMessages, requestReply, saveMessage,
   type Conversation, type Message,
 } from './advisor';
+import { readCognitionSource } from './cognition';
 
 function requestKey() {
   return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -15,13 +16,15 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
   const [messages, setMessages] = useState<Message[]>([]);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState('');
+  const [feedbackFor, setFeedbackFor] = useState<string>();
+  const [shownSource, setShownSource] = useState<{ messageId: string; text: string; revision: number }>();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
   const createKey = useRef<string | undefined>(undefined);
-  const draftRequest = useRef<{ text: string; key: string } | null>(null);
+  const draftRequest = useRef<{ text: string; key: string; feedbackFor?: string } | null>(null);
   const activeId = active?.id;
 
   useEffect(() => () => pending.current?.abort(), []);
@@ -69,6 +72,8 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
     setHasMore(false);
     setActive(item);
     setDraft('');
+    setFeedbackFor(undefined);
+    setShownSource(undefined);
     draftRequest.current = null;
   }
 
@@ -82,6 +87,8 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
         setHasMore(false);
         setActive(null);
         setDraft('');
+        setFeedbackFor(undefined);
+        setShownSource(undefined);
         draftRequest.current = null;
       }
       return true;
@@ -90,6 +97,7 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
   }, [activeId]);
 
   function refresh() {
+    setShownSource(undefined);
     setLoading(true);
     setError('');
     setReload(previous => previous + 1);
@@ -142,11 +150,14 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
     if (!activeId || !draft.trim()) return;
     const text = draft;
     void run(async signal => {
-      if (draftRequest.current?.text !== text) draftRequest.current = { text, key: requestKey() };
-      const item = await saveMessage(token, signal, activeId, text, draftRequest.current.key);
+      if (draftRequest.current?.text !== text || draftRequest.current.feedbackFor !== feedbackFor) {
+        draftRequest.current = { text, key: requestKey(), feedbackFor };
+      }
+      const item = await saveMessage(token, signal, activeId, text, draftRequest.current.key, feedbackFor);
       if (signal.aborted) return;
       draftRequest.current = null;
       setDraft('');
+      setFeedbackFor(undefined);
       setMessages(previous => [{ ...item, result: { state: 'generating' } }, ...previous.filter(message => message.id !== item.id)]);
       await generate(item, signal);
     }, '请求未完成。请查看消息状态并重试。');
@@ -213,9 +224,31 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
         ListFooterComponent={footer}
         renderItem={({ item }) => (
           <View style={styles.turn}>
-            <Text style={styles.role}>你</Text>
+            <Text style={styles.role}>{item.feedbackFor ? '你的实践反馈' : '你'}</Text>
             <Text selectable>{item.text}</Text>
-            {item.result.reply ? <Text selectable>顾问 · {item.result.reply}</Text> : null}
+            {item.result.reply ? (
+              <>
+                <Text selectable>顾问建议 · {item.result.reply}</Text>
+                {item.result.contextSources?.map((ref, index) => (
+                  <Button key={ref.id} title={'查看本轮依据 ' + (index + 1)} disabled={busy} onPress={() => void run(async signal => {
+                    const source = await readCognitionSource(token, signal, ref.id);
+                    if (signal.aborted) return;
+                    if (source.revision !== ref.revision) {
+                      setError('该来源已修改，请刷新会话。');
+                    } else {
+                      setShownSource({ messageId: item.id, text: source.text, revision: source.revision });
+                    }
+                  }, '依据暂不可读，请刷新会话。')} />
+                ))}
+                {shownSource?.messageId === item.id && (
+                  <View>
+                    <Text selectable>原文 · 版本 {shownSource.revision} · {shownSource.text}</Text>
+                    <Button title="收起依据" onPress={() => setShownSource(undefined)} />
+                  </View>
+                )}
+                <Button title="记录实践反馈" disabled={busy || !!draft.trim()} onPress={() => setFeedbackFor(item.id)} />
+              </>
+            ) : null}
             {item.result.notice ? <Text>{item.result.notice}</Text> : null}
             {item.result.state === 'generating' && <Text accessibilityLiveRegion="polite">回复生成中…</Text>}
             {item.result.state === 'generating' && !busy && <Button title="刷新消息" onPress={refresh} />}
@@ -227,9 +260,15 @@ export function AdvisorScreen({ token, guidanceAllowed }: { token: string; guida
         )}
       />
       <View style={styles.controls}>
-        <TextInput accessibilityLabel="养育问题" value={draft} onChangeText={setDraft} maxLength={16000}
-          editable={!busy} multiline style={styles.input} placeholder="输入养育问题" />
-        <Button title="发送" disabled={busy || loading || !draft.trim()} onPress={send} />
+        {feedbackFor ? (
+          <View>
+            <Text>实践反馈</Text>
+            <Button title="切回咨询" disabled={busy} onPress={() => setFeedbackFor(undefined)} />
+          </View>
+        ) : null}
+        <TextInput accessibilityLabel={feedbackFor ? '实践反馈' : '养育问题'} value={draft} onChangeText={setDraft} maxLength={16000}
+          editable={!busy} multiline style={styles.input} placeholder={feedbackFor ? '记录实际尝试及孩子的反应' : '输入养育问题'} />
+        <Button title={feedbackFor ? '发送反馈' : '发送'} disabled={busy || loading || !draft.trim()} onPress={send} />
       </View>
     </KeyboardAvoidingView>
   );

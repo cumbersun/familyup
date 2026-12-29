@@ -5,8 +5,9 @@ export type Reply = {
   state: 'pending' | 'generating' | 'failed' | 'completed';
   reply?: string;
   notice?: string;
+  contextSources?: { id: string; revision: number }[];
 };
-export type Message = { id: string; cursor: string; text: string; result: Reply };
+export type Message = { id: string; cursor: string; text: string; result: Reply; feedbackFor?: string };
 
 const advisorPath = '/advisor/conversations';
 
@@ -26,8 +27,8 @@ export async function listMessages(token: string, signal: AbortSignal, id: strin
   return response.json();
 }
 
-export async function saveMessage(token: string, signal: AbortSignal, id: string, text: string, key: string): Promise<Message> {
-  const response = await request(advisorPath + '/' + id + '/messages', 'POST', signal, { text }, token, key);
+export async function saveMessage(token: string, signal: AbortSignal, id: string, text: string, key: string, feedbackFor?: string): Promise<Message> {
+  const response = await request(advisorPath + '/' + id + '/messages', 'POST', signal, { text, feedbackFor }, token, key);
   return response.json();
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cumbersun/familyup/apps/backend/internal/family"
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 )
 
@@ -131,5 +132,54 @@ func TestAdvisorUsesOnlyRelevantEffectiveWholeContext(t *testing.T) {
 	if result.State != "completed" || len(result.ContextSources) != 1 || result.ContextSources[0].ID != relevantID ||
 		result.ContextSources[0].Revision != 1 {
 		t.Fatal("advisor result did not carry its verified source revision")
+	}
+}
+
+func TestAdvisorSuggestionAndPracticeFeedback(t *testing.T) {
+	db := openTestDB(t)
+	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
+	other := newQueueFixture(t, db)
+	var source struct{ ID string }
+	owner.call(t, http.MethodPost, "/sources", owner.token, map[string]string{"Idempotency-Key": "practice-diary"},
+		map[string]string{"entry": "diary", "text": "孩子今天在家自己尝试穿衣。"}, http.StatusCreated, &source)
+	var conversation, another struct{ ID string }
+	const list = "/advisor/conversations"
+	owner.call(t, http.MethodPost, list, owner.token, map[string]string{"Idempotency-Key": "practice-conversation"}, nil, http.StatusOK, &conversation)
+	owner.call(t, http.MethodPost, list, owner.token, map[string]string{"Idempotency-Key": "practice-another"}, nil, http.StatusOK, &another)
+	path := list + "/" + conversation.ID + "/messages"
+	type message struct {
+		ID, Text, FeedbackFor string
+		Result                struct{ Reply string }
+	}
+	var question, feedback, replay message
+	owner.call(t, http.MethodPost, path, owner.token, map[string]string{"Idempotency-Key": "practice-question"},
+		map[string]string{"text": "孩子在家穿衣时，我该怎么回应？"}, http.StatusOK, &question)
+	var result struct {
+		Reply          string
+		ContextSources []struct {
+			ID       string
+			Revision int
+		}
+	}
+	owner.call(t, http.MethodPost, "/advisor/messages/"+question.ID+"/reply", owner.token, nil, nil, http.StatusOK, &result)
+	if !strings.HasPrefix(result.Reply, "模拟建议：") || len(result.ContextSources) != 1 || result.ContextSources[0].ID != source.ID ||
+		result.ContextSources[0].Revision != 1 {
+		t.Fatal("expected a grounded suggestion with a source revision")
+	}
+
+	key := map[string]string{"Idempotency-Key": "practice-feedback"}
+	body := map[string]string{"text": "我试着减少催促。", "feedbackFor": question.ID}
+	owner.call(t, http.MethodPost, list+"/"+another.ID+"/messages", owner.token, key, body, http.StatusConflict, nil)
+	other.call(t, http.MethodPost, path, other.token, key, body, http.StatusNotFound, nil)
+	owner.call(t, http.MethodPost, path, owner.token, key, body, http.StatusOK, &feedback)
+	owner.call(t, http.MethodPost, path, owner.token, key, body, http.StatusOK, &replay)
+	if replay.ID != feedback.ID || feedback.FeedbackFor != question.ID || feedback.Text != body["text"] {
+		t.Fatal("feedback linkage, original text, or idempotency incorrect")
+	}
+	var history []message
+	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &history)
+	if len(history) != 2 || history[0].FeedbackFor != question.ID || history[1].FeedbackFor != "" ||
+		history[1].Result.Reply != result.Reply || history[0].Result.Reply != "" {
+		t.Fatal("history did not distinguish parent feedback from the prototype suggestion")
 	}
 }

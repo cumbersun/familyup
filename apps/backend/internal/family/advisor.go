@@ -26,10 +26,11 @@ type advisorConversation struct {
 }
 
 type advisorMessage struct {
-	ID     string       `json:"id"`
-	Cursor string       `json:"cursor"`
-	Text   string       `json:"text"`
-	Result safetyResult `json:"result"`
+	ID          string       `json:"id"`
+	Cursor      string       `json:"cursor"`
+	Text        string       `json:"text"`
+	Result      safetyResult `json:"result"`
+	FeedbackFor string       `json:"feedbackFor,omitempty"`
 }
 
 func AdvisorRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []rest.Route {
@@ -133,7 +134,7 @@ func listAdvisorMessages(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fam
 		return
 	}
 	rows, err := tx.QueryContext(r.Context(), `
-		SELECT s.id, m.position::text, r.body,
+		SELECT s.id, m.position::text, r.body, coalesce(m.feedback_for::text, ''),
 			CASE WHEN a.attempt IS NULL THEN '{"state":"pending"}'::jsonb
 			     WHEN a.result IS NOT NULL THEN a.result
 			     WHEN a.expires_at <= now() THEN '{"state":"failed","code":"generation_unavailable"}'::jsonb
@@ -159,7 +160,7 @@ func listAdvisorMessages(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fam
 	for rows.Next() {
 		var item advisorMessage
 		var encoded []byte
-		if err := rows.Scan(&item.ID, &item.Cursor, &item.Text, &encoded); err != nil || json.Unmarshal(encoded, &item.Result) != nil {
+		if err := rows.Scan(&item.ID, &item.Cursor, &item.Text, &item.FeedbackFor, &encoded); err != nil || json.Unmarshal(encoded, &item.Result) != nil {
 			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 			return
 		}
@@ -174,28 +175,55 @@ func saveAdvisorMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fami
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
-	input := sourceCreate{Entry: "advisor"}
-	if !sourceKey.MatchString(key) || !decodeSource(r, &input.sourceBody) || !input.valid() {
+	var submission struct {
+		sourceBody
+		FeedbackFor string `json:"feedbackFor,omitempty"`
+	}
+	if !sourceKey.MatchString(key) || !decodeSource(r, &submission) || !submission.valid() ||
+		(submission.FeedbackFor != "" && !sourceID.MatchString(submission.FeedbackFor)) {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
 	ctx := r.Context()
-	item := advisorMessage{Text: input.Text, Result: safetyResult{State: "pending"}}
-	var storedConversation string
+	input := sourceCreate{Entry: "advisor", sourceBody: submission.sourceBody}
+	item := advisorMessage{Text: input.Text, Result: safetyResult{State: "pending"}, FeedbackFor: submission.FeedbackFor}
+	var storedConversation, storedFeedback string
 	var original sourceBody
 	err := tx.QueryRowContext(ctx, `
 		SELECT m.source_id, m.position::text, m.conversation_id, r.body,
-			coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, '')
+			coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, ''), coalesce(m.feedback_for::text, '')
 		FROM familyup.sources s
 		JOIN familyup.advisor_messages m ON m.family_id = s.family_id AND m.source_id = s.id
 		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = 1
 		WHERE s.family_id = $1 AND s.request_key = $2 AND s.status = 'active'
-	`, familyID, key).Scan(&item.ID, &item.Cursor, &storedConversation, &original.Text, &original.OccurredFrom, &original.OccurredTo)
-	if err == nil && (id != storedConversation || input.sourceBody != original) {
+	`, familyID, key).Scan(&item.ID, &item.Cursor, &storedConversation, &original.Text, &original.OccurredFrom, &original.OccurredTo, &storedFeedback)
+	if err == nil && (id != storedConversation || input.sourceBody != original || submission.FeedbackFor != storedFeedback) {
 		profileError(w, r, http.StatusConflict, "key_conflict")
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
+		if submission.FeedbackFor != "" {
+			var exists bool
+			err := tx.QueryRowContext(ctx, `
+				SELECT EXISTS (
+					SELECT FROM familyup.advisor_messages m
+					JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
+					JOIN familyup.families f ON f.id = m.family_id
+					JOIN familyup.advisor_attempts a ON a.family_id = m.family_id AND a.source_id = m.source_id
+						AND a.epoch = f.invalidation_epoch AND a.revision = s.current_revision
+					WHERE m.family_id = $1 AND m.conversation_id = $2 AND m.source_id = $3
+						AND a.result->>'state' = 'completed' AND coalesce(a.result->>'reply', '') <> ''
+				)
+			`, familyID, id, submission.FeedbackFor).Scan(&exists)
+			if err != nil {
+				writeAdvisor(w, r, tx, item, err)
+				return
+			}
+			if !exists {
+				profileError(w, r, http.StatusConflict, "feedback_target_unavailable")
+				return
+			}
+		}
 		var record sourceRecord
 		record, err = persistSource(ctx, tx, familyID, userID, key, input)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -205,9 +233,9 @@ func saveAdvisorMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fami
 		if err == nil {
 			item.ID = record.ID
 			err = tx.QueryRowContext(ctx, `
-				INSERT INTO familyup.advisor_messages (family_id, conversation_id, source_id)
-				VALUES ($1, $2, $3) RETURNING position::text
-			`, familyID, id, item.ID).Scan(&item.Cursor)
+				INSERT INTO familyup.advisor_messages (family_id, conversation_id, source_id, feedback_for)
+				VALUES ($1, $2, $3, nullif($4, '')::uuid) RETURNING position::text
+			`, familyID, id, item.ID, submission.FeedbackFor).Scan(&item.Cursor)
 		}
 	}
 	writeAdvisor(w, r, tx, item, err)

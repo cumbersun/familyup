@@ -16,6 +16,7 @@ import (
 )
 
 const prototypeReply = "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"
+const prototypeContextReply = "模拟建议：可以参考前面相关记录中的情境，选择一个孩子愿意尝试的小步骤。试过之后，可以在这里记录孩子的反应。"
 
 var prototypeRiskPatterns = []struct {
 	code    string
@@ -58,12 +59,27 @@ func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRe
 	case err != nil:
 		result.State, result.Code = "failed", "generation_unavailable"
 	case !response.Simulated || response.FinishReason != "stop" || len(response.ToolCalls) != 0 ||
-		strings.TrimSpace(response.Content) != prototypeReply:
+		!validPrototypeReply(response.Content, history):
 		result.State, result.Code = "failed", "output_unverified"
 	default:
-		result.Reply = prototypeReply
+		result.Reply = strings.TrimSpace(response.Content)
 	}
 	return result
+}
+
+func validPrototypeReply(content string, history []llm.Message) bool {
+	reply := strings.TrimSpace(content)
+	return reply == prototypeReply || (reply == prototypeContextReply && hasPrototypeContext(history))
+}
+
+func hasPrototypeContext(messages []llm.Message) bool {
+	for _, message := range messages {
+		if strings.HasPrefix(message.Content, "家庭记录：") || strings.HasPrefix(message.Content, "家长原文：") ||
+			strings.HasPrefix(message.Content, "家长更正：") {
+			return true
+		}
+	}
+	return false
 }
 
 func safetyNotice(code string) string {
@@ -139,5 +155,11 @@ func PrototypeProvider(providerName string) llm.Provider {
 	if providerName != "" && providerName != llm.ProviderMock {
 		return nil
 	}
-	return llm.NewMock(llm.MockOptions{Reply: prototypeReply})
+	return llm.NewMock(llm.MockOptions{Handler: func(_ context.Context, req llm.Request) (llm.Response, error) {
+		reply := prototypeReply
+		if len(req.Messages) > 1 && hasPrototypeContext(req.Messages[:len(req.Messages)-1]) {
+			reply = prototypeContextReply
+		}
+		return llm.Response{Content: reply, FinishReason: "stop"}, nil
+	}})
 }

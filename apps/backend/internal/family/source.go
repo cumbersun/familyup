@@ -284,6 +284,16 @@ func getSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ s
 		return
 	}
 	record, err := readSource(tx.QueryRowContext(r.Context(), sourceFields+effectiveSourceFilter+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(r.Context(), `
+			SELECT s.id, s.reporter_id, 'correction'::text, r.revision, r.body, ''::text, ''::text, r.saved_at
+			FROM familyup.sources s JOIN familyup.source_revisions r
+				ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
+			JOIN familyup.cognition_corrections c ON c.family_id = s.family_id AND c.source_id = s.id AND c.active
+			WHERE s.family_id = $1 AND s.id = $2 AND s.kind = 'correction' AND s.status = 'active'
+		`, familyID, id).Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text,
+			&record.OccurredFrom, &record.OccurredTo, &record.SavedAt)
+	}
 	writeSource(w, r, tx, http.StatusOK, record, err)
 }
 
