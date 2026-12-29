@@ -1,3 +1,5 @@
 # 缺陷修复
 
-记录受影响版本、预期与实际，使用脱敏或虚构夹具复现。沿调用链定位最早偏差，区分既有缺陷和本次回归。无法复现时保留证据及假设。优先建立失败用例，最小修复后复跑原场景与邻近边界。涉及隐私或伤害风险按 VALIDATION §8 处理。回到 [标准开发](development.md) 第 4 步。
+1. 用 [familyup-debug](../skills/familyup-debug/SKILL.md) 确定受影响版本、预期、实际和最小复现。执行复现和对照检查时调用 [familyup-verify](../skills/familyup-verify/SKILL.md)，由 Subagent 取证。未复现时保留尝试和仍缺的信息。
+2. 已授权修复时，把坏版本的复现结果和相邻风险交给 [familyup-implement-issue](../skills/familyup-implement-issue/SKILL.md)。区分用户数据修复与代码修复，涉及隐私或伤害风险时按 [验证文档](../../docs/VALIDATION.md) 的准入门槛处理。
+3. 回到 [标准开发的验证、审查和收尾](development.md)。优先复跑原复现，再覆盖调用方、相邻边界及适用的回归检查。

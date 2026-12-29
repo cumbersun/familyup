@@ -1,10 +1,10 @@
 ---
 name: familyup-close-issue
-description: 汇总 FamilyUp Issue 验收材料并按授权收尾。
+description: 核对 FamilyUp Issue 的交付版本、验收证据和审查结论，并执行获授权的收尾。
 ---
 
-# 汇总 FamilyUp Issue 验收材料并按授权收尾
+# Issue 收尾
 
-逐项核对交付物、子项、验证和审查版本。必要证据缺失或阻塞未消除时保持开放。整理提交、报告、遗留风险和文档链接。仅获授权后更新远端并回读，区分已关闭和待同步。
-
-参照[配套流程或模板](../../workflows/issue-lifecycle.md)，远程操作遵循[工具规则](../../rules/tools-rule.md)。
+1. 对照 Issue 验收条款逐项核对交付版本、验证 Subagent 报告、用户手验结果和审查发现。检查变更后复测是否覆盖受影响场景。父项需核对各必需子项。
+2. 缺失证据时保持开放。说明未完成条款、恢复条件和下一阶段。设备验收延后时记录对应迭代和待反馈事项。取消或重复按 [Issue 生命周期](../../workflows/issue-lifecycle.md) 记录关闭原因。
+3. 证据完整时汇总提交、验证环境和结果、审查结论、遗留风险及链接。按 [工具规则](../../rules/tools-rule.md) 执行获授权的远端操作并回读。仅需报告时交付收尾草稿。

@@ -9,11 +9,11 @@
 - 通用规则按需查 [项目](.agents/rules/project-rule.md)、[代码](.agents/rules/code-rule.md)、[文档](.agents/rules/doc-rule.md)、[工具](.agents/rules/tools-rule.md)。
 - 涉及 App、Go 服务、产品 AI 时分别读 [Mobile](.agents/rules/mobile-rule.md)、[Backend](.agents/rules/backend-rule.md)、[Agent](.agents/rules/agent-rule.md)。跨端同时核对接口和受影响的规则。前期 App UI 仅由用户手动验证，Agent 提供验收清单。
 
-## 专项技能
+## 阶段交接与验证
 
-按需要读取具体步骤，不要求每次加载全部文件。
+从对应工作流进入，由工作流选择阶段 Skill。直接调用 Skill 时，按该 Skill 的交接条件结束或回到工作流。阶段之间沿用同一 Issue、验收编号和交付版本。
 
-[规划](.agents/skills/familyup-plan-issue/SKILL.md) · [实施](.agents/skills/familyup-implement-issue/SKILL.md) · [验证](.agents/skills/familyup-verify/SKILL.md) · [审查](.agents/skills/familyup-review/SKILL.md) · [排障](.agents/skills/familyup-debug/SKILL.md) · [收尾](.agents/skills/familyup-close-issue/SKILL.md)
+所有测试和验证执行由 Subagent 负责，包括基线、复现、lint、类型检查、构建、单测、集成或端到端测试、运行验收及复测。主 Agent 按 [familyup-verify](.agents/skills/familyup-verify/SKILL.md) 下发任务、等待结果并核对证据。Subagent 不可用时记录阻塞。App 的设备界面与交互仍由用户手动确认。
 
 ## 共同边界
 
