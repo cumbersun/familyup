@@ -8,12 +8,13 @@ export class AuthError extends Error {
   }
 }
 
-async function request(
+export async function request(
   path: string,
   method: 'GET' | 'POST' | 'PUT',
   signal: AbortSignal,
   body?: object,
   token?: string,
+  requestKey?: string,
 ) {
   if (!apiUrl) {
     throw new AuthError(503);
@@ -25,6 +26,7 @@ async function request(
 
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
+  if (requestKey) headers.set('Idempotency-Key', requestKey);
   if (token) headers.set('Authorization', 'Bearer ' + token);
   const response = await fetch(url.toString(), {
     method,

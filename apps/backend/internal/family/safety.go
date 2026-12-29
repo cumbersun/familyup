@@ -36,7 +36,7 @@ type safetyResult struct {
 	Epoch     int64  `json:"invalidationEpoch"`
 }
 
-func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRecord) safetyResult {
+func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRecord, history ...llm.Message) safetyResult {
 	result := safetyResult{State: "completed", Simulated: true, Revision: source.Revision}
 	for _, risk := range prototypeRiskPatterns {
 		if risk.pattern.MatchString(source.Text) {
@@ -49,7 +49,7 @@ func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRe
 	}
 	response, err := provider.Generate(ctx, llm.Request{
 		SystemPrompt:  "Return the internal fictional prototype reply.",
-		Messages:      []llm.Message{{Role: llm.RoleUser, Content: source.Text}},
+		Messages:      append(history, llm.Message{Role: llm.RoleUser, Content: source.Text}),
 		PromptVersion: "prototype-safety-v1",
 		MaxTokens:     128,
 	})

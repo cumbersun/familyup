@@ -3,13 +3,10 @@ import {
   AppState,
   BackHandler,
   Button,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -17,6 +14,7 @@ import { checkHealth } from './health';
 import { AuthError, logout, requestProfile, type ProfileState, type Session } from './auth';
 import { ProfileForm } from './ProfileForm';
 import { SignIn } from './SignIn';
+import { AdvisorScreen } from './AdvisorScreen';
 
 const statusText = {
   pending: '正在检查 API…',
@@ -154,17 +152,12 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   }
 
   const [tab, setTab] = useState<Tab>('advisor');
-  const [composing, setComposing] = useState(false);
   const setupRequired = !profileState?.consentGranted || !profileState.profile;
   const guidanceAllowed = profileState?.profile?.personalizedGuidanceAllowed === true && !loadFailed;
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (editing || setupRequired) return false;
-      if (composing) {
-        setComposing(false);
-        return true;
-      }
       if (tab !== 'advisor') {
         setTab('advisor');
         return true;
@@ -172,7 +165,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
       return false;
     });
     return () => subscription.remove();
-  }, [composing, editing, setupRequired, tab]);
+  }, [editing, setupRequired, tab]);
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -208,43 +201,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
           exitDisabled={logoutState === 'busy'}
           exitFailed={logoutState === 'failed'}
         />
-      ) : composing && guidanceAllowed ? (
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.content}
-        >
-          <View style={styles.back}>
-            <Button title="返回顾问" onPress={() => setComposing(false)} />
-          </View>
-          <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-            <Text accessibilityRole="header" style={styles.title}>新咨询</Text>
-            <Text>可以试填养育问题。离开后清空，内容不会发送或保存。</Text>
-            <TextInput
-              accessibilityLabel="养育问题"
-              multiline
-              placeholder="例如：孩子刚到陌生环境时，总想先在一旁观察。"
-              placeholderTextColor="#57665d"
-              style={styles.input}
-              textAlignVertical="top"
-            />
-          </ScrollView>
-        </KeyboardAvoidingView>
       ) : (
         <>
+          {tab === 'advisor' ? <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} /> : (
           <ScrollView key={tab} style={styles.content} contentContainerStyle={styles.page}>
             <Text accessibilityRole="header" style={styles.title}>
               {tabs.find(item => item.id === tab)?.label}
             </Text>
-            {tab === 'advisor' && (
-              <View style={styles.card}>
-                <Text accessibilityRole="header" style={styles.heading}>暂无咨询记录</Text>
-                {guidanceAllowed ? (
-                  <Button title="新咨询" onPress={() => setComposing(true)} />
-                ) : (
-                  <Text>{loadFailed ? '暂时无法确认资料，请联网后再试。' : '个性化指导适用于 3–6 岁儿童。你仍可访问日记和家庭资料。'}</Text>
-                )}
-              </View>
-            )}
             {tab === 'journal' && (
               <View style={styles.card}>
                 <Text accessibilityRole="header" style={styles.heading}>暂无日记记录</Text>
@@ -267,6 +230,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
               </>
             )}
           </ScrollView>
+          )}
           <View style={styles.tabBar}>
             {tabs.map(item => (
               <Pressable
@@ -326,15 +290,4 @@ const styles = StyleSheet.create({
   selectedTab: { backgroundColor: '#dcebe1' },
   tabLabel: { color: '#43574d', fontSize: 16 },
   selectedLabel: { color: '#18332a', fontWeight: '700' },
-  back: { alignSelf: 'flex-start', marginHorizontal: 16, marginTop: 8 },
-  input: {
-    minHeight: 120,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#889b8f',
-    borderRadius: 12,
-    backgroundColor: '#ffffff',
-    color: '#18332a',
-    fontSize: 16,
-  },
 });

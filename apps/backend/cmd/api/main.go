@@ -48,6 +48,7 @@ func main() {
 		server.AddRoutes(family.Routes(db, sessions))
 		provider := family.PrototypeProvider(strings.ToLower(strings.TrimSpace(os.Getenv("FAMILYUP_LLM_PROVIDER"))))
 		server.AddRoutes(family.SafetyRoutes(db, sessions, provider))
+		server.AddRoutes(family.AdvisorRoutes(db, sessions, provider))
 	}
 	log.Printf("API listening on %s:%d", *host, *port)
 	server.Start()

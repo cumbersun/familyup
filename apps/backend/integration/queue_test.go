@@ -52,6 +52,7 @@ func newQueueFixture(t *testing.T, db *sql.DB, safetyProviders ...llm.Provider) 
 	routes := append(sessions.Routes(), family.Routes(db, sessions)...)
 	if len(safetyProviders) > 0 {
 		routes = append(routes, family.SafetyRoutes(db, sessions, safetyProviders[0])...)
+		routes = append(routes, family.AdvisorRoutes(db, sessions, safetyProviders[0])...)
 	}
 	for _, route := range routes {
 		pattern := route.Method + " " + route.Path

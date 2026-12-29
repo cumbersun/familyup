@@ -221,27 +221,32 @@ func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, 
 		return
 	}
 
-	kind := "message"
-	if input.Entry == "diary" {
-		kind = "diary"
-	}
-	record = sourceRecord{sourceBody: input.sourceBody, Entry: input.Entry, ReporterID: userID, Revision: 1}
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO familyup.sources (family_id, reporter_id, kind, request_key, current_revision)
-		VALUES ($1, $2, $3, $4, 1)
-		ON CONFLICT (family_id, request_key) DO NOTHING RETURNING id
-	`, familyID, userID, kind, key).Scan(&record.ID)
+	record, err = persistSource(ctx, tx, familyID, userID, key, input)
 	if errors.Is(err, sql.ErrNoRows) {
 		profileError(w, r, http.StatusConflict, "key_conflict")
 		return
 	}
+	writeSource(w, r, tx, http.StatusCreated, record, err)
+}
+
+func persistSource(ctx context.Context, tx *sql.Tx, familyID, userID, key string, input sourceCreate) (sourceRecord, error) {
+	kind := "message"
+	if input.Entry == "diary" {
+		kind = "diary"
+	}
+	record := sourceRecord{sourceBody: input.sourceBody, Entry: input.Entry, ReporterID: userID, Revision: 1}
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO familyup.sources (family_id, reporter_id, kind, request_key, current_revision)
+		VALUES ($1, $2, $3, $4, 1)
+		ON CONFLICT (family_id, request_key) DO NOTHING RETURNING id
+	`, familyID, userID, kind, key).Scan(&record.ID)
 	if err == nil {
 		err = insertRevision(ctx, tx, familyID, &record)
 	}
 	if err == nil {
 		err = enqueueSourceExtract(ctx, tx, familyID, record)
 	}
-	writeSource(w, r, tx, http.StatusCreated, record, err)
+	return record, err
 }
 
 func listSources(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {

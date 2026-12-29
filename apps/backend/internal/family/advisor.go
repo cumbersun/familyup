@@ -1,0 +1,361 @@
+package family
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"github.com/cumbersun/familyup/apps/backend/internal/auth"
+	"github.com/cumbersun/familyup/apps/backend/internal/llm"
+	"github.com/zeromicro/go-zero/rest"
+	"github.com/zeromicro/go-zero/rest/httpx"
+	"github.com/zeromicro/go-zero/rest/pathvar"
+)
+
+const advisorPageSize = 30
+
+type advisorConversation struct {
+	ID     string `json:"id"`
+	Cursor string `json:"cursor"`
+	Title  string `json:"title"`
+}
+
+type advisorMessage struct {
+	ID     string       `json:"id"`
+	Cursor string       `json:"cursor"`
+	Text   string       `json:"text"`
+	Result safetyResult `json:"result"`
+}
+
+func AdvisorRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []rest.Route {
+	return []rest.Route{
+		{Method: http.MethodGet, Path: "/advisor/conversations", Handler: withSourceFamily(db, sessions, listAdvisorConversations)},
+		{Method: http.MethodPost, Path: "/advisor/conversations", Handler: withSourceFamily(db, sessions, createAdvisorConversation)},
+		{Method: http.MethodGet, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, listAdvisorMessages)},
+		{Method: http.MethodPost, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, saveAdvisorMessage)},
+		{Method: http.MethodPost, Path: "/advisor/messages/:id/reply", Handler: withSourceFamily(db, sessions, replyToAdvisorMessage(db, provider))},
+	}
+}
+
+func advisorCursor(r *http.Request) (int64, error) {
+	before := r.URL.Query().Get("before")
+	if before == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(before, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, errors.New("invalid cursor")
+	}
+	return n, nil
+}
+
+func listAdvisorConversations(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	before, err := advisorCursor(r)
+	if err != nil {
+		profileError(w, r, http.StatusBadRequest, "invalid_cursor")
+		return
+	}
+	rows, err := tx.QueryContext(r.Context(), `
+		SELECT c.id, c.position::text, coalesce((
+			SELECT left(r.body, 40) FROM familyup.advisor_messages m
+			JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
+			JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
+			WHERE m.family_id = c.family_id AND m.conversation_id = c.id
+			ORDER BY m.position LIMIT 1
+		), '新咨询')
+		FROM familyup.conversations c WHERE c.family_id = $1 AND ($2 = 0 OR c.position < $2)
+		ORDER BY c.position DESC LIMIT $3
+	`, familyID, before, advisorPageSize)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	defer rows.Close()
+	result := make([]advisorConversation, 0)
+	for rows.Next() {
+		var item advisorConversation
+		if err := rows.Scan(&item.ID, &item.Cursor, &item.Title); err != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		result = append(result, item)
+	}
+	writeAdvisor(w, r, tx, result, rows.Err())
+}
+
+func createAdvisorConversation(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	key := r.Header.Get("Idempotency-Key")
+	if !sourceKey.MatchString(key) {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	item := advisorConversation{Title: "新咨询"}
+	err := tx.QueryRowContext(r.Context(), `
+		INSERT INTO familyup.conversations (family_id, request_key) VALUES ($1, $2)
+		ON CONFLICT (family_id, request_key) DO UPDATE SET request_key = EXCLUDED.request_key
+		RETURNING id, position::text
+	`, familyID, key).Scan(&item.ID, &item.Cursor)
+	writeAdvisor(w, r, tx, item, err)
+}
+
+func advisorConversationID(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID string) string {
+	id := pathvar.Vars(r)["id"]
+	if !sourceID.MatchString(id) {
+		profileError(w, r, http.StatusNotFound, "conversation_not_found")
+		return ""
+	}
+	var exists bool
+	err := tx.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT FROM familyup.conversations WHERE family_id = $1 AND id = $2)`, familyID, id).Scan(&exists)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return ""
+	}
+	if !exists {
+		profileError(w, r, http.StatusNotFound, "conversation_not_found")
+		return ""
+	}
+	return id
+}
+
+func listAdvisorMessages(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	id := advisorConversationID(w, r, tx, familyID)
+	if id == "" {
+		return
+	}
+	before, err := advisorCursor(r)
+	if err != nil {
+		profileError(w, r, http.StatusBadRequest, "invalid_cursor")
+		return
+	}
+	rows, err := tx.QueryContext(r.Context(), `
+		SELECT s.id, m.position::text, r.body,
+			CASE WHEN a.attempt IS NULL THEN '{"state":"pending"}'::jsonb
+			     WHEN a.result IS NOT NULL THEN a.result
+			     WHEN a.expires_at <= now() THEN '{"state":"failed","code":"generation_unavailable"}'::jsonb
+			     ELSE '{"state":"generating"}'::jsonb END
+		FROM familyup.advisor_messages m
+		JOIN familyup.families f ON f.id = m.family_id
+		JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
+		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
+		LEFT JOIN LATERAL (
+			SELECT attempt, expires_at, result FROM familyup.advisor_attempts
+			WHERE family_id = m.family_id AND source_id = m.source_id AND revision = r.revision AND epoch = f.invalidation_epoch
+			ORDER BY attempt DESC LIMIT 1
+		) a ON true
+		WHERE m.family_id = $1 AND m.conversation_id = $2 AND ($3 = 0 OR m.position < $3)
+		ORDER BY m.position DESC LIMIT $4
+	`, familyID, id, before, advisorPageSize)
+	if err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	defer rows.Close()
+	result := make([]advisorMessage, 0)
+	for rows.Next() {
+		var item advisorMessage
+		var encoded []byte
+		if err := rows.Scan(&item.ID, &item.Cursor, &item.Text, &encoded); err != nil || json.Unmarshal(encoded, &item.Result) != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		result = append(result, item)
+	}
+	writeAdvisor(w, r, tx, result, rows.Err())
+}
+
+func saveAdvisorMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
+	id := advisorConversationID(w, r, tx, familyID)
+	if id == "" {
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	input := sourceCreate{Entry: "advisor"}
+	if !sourceKey.MatchString(key) || !decodeSource(r, &input.sourceBody) || !input.valid() {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ctx := r.Context()
+	item := advisorMessage{Text: input.Text, Result: safetyResult{State: "pending"}}
+	var storedConversation string
+	var original sourceBody
+	err := tx.QueryRowContext(ctx, `
+		SELECT m.source_id, m.position::text, m.conversation_id, r.body,
+			coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, '')
+		FROM familyup.sources s
+		JOIN familyup.advisor_messages m ON m.family_id = s.family_id AND m.source_id = s.id
+		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = 1
+		WHERE s.family_id = $1 AND s.request_key = $2 AND s.status = 'active'
+	`, familyID, key).Scan(&item.ID, &item.Cursor, &storedConversation, &original.Text, &original.OccurredFrom, &original.OccurredTo)
+	if err == nil && (id != storedConversation || input.sourceBody != original) {
+		profileError(w, r, http.StatusConflict, "key_conflict")
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		var record sourceRecord
+		record, err = persistSource(ctx, tx, familyID, userID, key, input)
+		if errors.Is(err, sql.ErrNoRows) {
+			profileError(w, r, http.StatusConflict, "key_conflict")
+			return
+		}
+		if err == nil {
+			item.ID = record.ID
+			err = tx.QueryRowContext(ctx, `
+				INSERT INTO familyup.advisor_messages (family_id, conversation_id, source_id)
+				VALUES ($1, $2, $3) RETURNING position::text
+			`, familyID, id, item.ID).Scan(&item.Cursor)
+		}
+	}
+	writeAdvisor(w, r, tx, item, err)
+}
+
+func replyToAdvisorMessage(db *sql.DB, provider llm.Provider) sourceAction {
+	return func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
+		id := pathvar.Vars(r)["id"]
+		if !sourceID.MatchString(id) {
+			profileError(w, r, http.StatusNotFound, "message_not_found")
+			return
+		}
+		ctx := r.Context()
+		record, err := readSource(tx.QueryRowContext(ctx, sourceFields+effectiveSourceFilter+`
+			AND s.id = $2 AND r.revision = s.current_revision AND EXISTS (
+				SELECT FROM familyup.advisor_messages m WHERE m.family_id = s.family_id AND m.source_id = s.id
+			)
+		`, familyID, id))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			profileError(w, r, http.StatusNotFound, "message_not_found")
+			return
+		case err != nil:
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		var epoch, attempt int64
+		var generating bool
+		var existing []byte
+		err = tx.QueryRowContext(ctx, `
+			SELECT f.invalidation_epoch, coalesce(a.attempt, 0),
+			       coalesce(a.result IS NULL AND a.expires_at > now(), false), a.result
+			FROM familyup.families f
+			LEFT JOIN LATERAL (
+				SELECT attempt, expires_at, result FROM familyup.advisor_attempts
+				WHERE family_id = f.id AND source_id = $2 AND revision = $3 AND epoch = f.invalidation_epoch
+				ORDER BY attempt DESC LIMIT 1
+			) a ON true WHERE f.id = $1
+		`, familyID, id, record.Revision).Scan(&epoch, &attempt, &generating, &existing)
+		if err != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		if generating {
+			writeAdvisor(w, r, tx, safetyResult{State: "generating"}, nil)
+			return
+		}
+		if existing != nil {
+			var result safetyResult
+			if err := json.Unmarshal(existing, &result); err != nil || result.State == "completed" {
+				writeAdvisor(w, r, tx, result, err)
+				return
+			}
+		}
+
+		profile, err := readProfile(ctx, tx, userID)
+		var history []llm.Message
+		if err == nil {
+			history, err = advisorHistory(r, tx, familyID, id)
+		}
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `
+				INSERT INTO familyup.advisor_attempts (family_id, source_id, revision, epoch)
+				VALUES ($1, $2, $3, $4) RETURNING attempt
+			`, familyID, id, record.Revision, epoch).Scan(&attempt)
+		}
+		if err != nil || tx.Commit() != nil {
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+
+		eligible := profile.Profile != nil && profile.Profile.PersonalizedGuidanceAllowed
+		result := safetyResult{State: "failed", Code: "safety_unavailable", Revision: record.Revision}
+		if provider != nil && provider.Simulated() {
+			if !eligible {
+				record.Entry = "diary"
+			}
+			result = prototypeSafety(ctx, provider, record, history...)
+			if !eligible && result.Code == "" {
+				result.Code = "age_scope"
+			}
+		}
+		result.Epoch = epoch
+		result.Notice = safetyNotice(result.Code)
+		if result.Code == "age_scope" {
+			result.Notice = "原文已保存。个性化指导适用于 3–6 岁儿童。"
+		}
+		encoded, err := json.Marshal(result)
+		if err == nil {
+			err = CommitWithCheck(ctx, db, CommitCheck{
+				FamilyID: familyID, ExpectedEpoch: &epoch,
+				Sources: []SourceRef{{SourceID: id, Revision: record.Revision}},
+			}, func(tx *sql.Tx) error {
+				profile, err := readProfile(ctx, tx, userID)
+				if err != nil {
+					return err
+				}
+				if !profile.ConsentGranted || profile.Profile == nil {
+					return ErrFamilyInactive
+				}
+				var updated int64
+				return tx.QueryRowContext(ctx, `
+					UPDATE familyup.advisor_attempts SET result = $4
+					WHERE family_id = $1 AND source_id = $2 AND attempt = $3 AND result IS NULL AND expires_at > now()
+					RETURNING attempt
+				`, familyID, id, attempt, encoded).Scan(&updated)
+			})
+		}
+		switch {
+		case errors.Is(err, ErrFamilyInactive), errors.Is(err, ErrStaleEpoch), errors.Is(err, ErrStaleSource), errors.Is(err, sql.ErrNoRows):
+			profileError(w, r, http.StatusConflict, "source_changed")
+		case err != nil:
+			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		default:
+			httpx.WriteJsonCtx(ctx, w, http.StatusOK, result)
+		}
+	}
+}
+
+func writeAdvisor(w http.ResponseWriter, r *http.Request, tx *sql.Tx, result any, err error) {
+	if err != nil || tx.Commit() != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	httpx.WriteJsonCtx(r.Context(), w, http.StatusOK, result)
+}
+
+func advisorHistory(r *http.Request, tx *sql.Tx, familyID, id string) ([]llm.Message, error) {
+	rows, err := tx.QueryContext(r.Context(), `
+		SELECT left(r.body, 1500)
+		FROM familyup.advisor_messages current_message
+		JOIN familyup.advisor_messages m ON m.family_id = current_message.family_id
+		  AND m.conversation_id = current_message.conversation_id AND m.position < current_message.position
+		JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
+		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
+		WHERE current_message.family_id = $1 AND current_message.source_id = $2
+		ORDER BY m.position DESC LIMIT 8
+	`, familyID, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var history []llm.Message
+	for rows.Next() {
+		message := llm.Message{Role: llm.RoleUser}
+		if err := rows.Scan(&message.Content); err != nil {
+			return nil, err
+		}
+		history = append(history, message)
+	}
+	slices.Reverse(history)
+	return history, rows.Err()
+}
