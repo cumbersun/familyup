@@ -1,10 +1,15 @@
 import { request } from './auth';
 
 export type Conversation = { id: string; cursor: string; title: string };
+export type ScienceCitation = { id: string; version: string; title?: string; source?: string; limitations?: string };
+
 export type Reply = {
   state: 'pending' | 'generating' | 'failed' | 'completed' | 'cancelled' | 'invalidated';
+  code?: string;
   reply?: string;
   notice?: string;
+  scienceCitations?: ScienceCitation[];
+  knowledgeVersion?: string;
   contextSources?: { id: string; revision: number }[];
 };
 export type Message = { id: string; cursor: string; text: string; result: Reply; feedbackFor?: string };

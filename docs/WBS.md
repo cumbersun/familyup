@@ -50,6 +50,7 @@
 | [#2](https://github.com/cumbersun/familyup/issues/2) | 1.2 | PostgreSQL 迁移与配置 | 1.1 | 1 | 空库迁移、回退、重建成功，配置示例无密钥 |
 | [#3](https://github.com/cumbersun/familyup/issues/3) | 1.3 | 本地检查入口与测试夹具 | 1.2 | 1 | 一条命令执行类型检查、构建、Go 测试及独立测试库初始化 |
 | [#4](https://github.com/cumbersun/familyup/issues/4) | 1.4 | 移动端页面框架 | 1.1 | 1 | 顾问默认打开，日记、我的可切换，在目标设备或模拟器验证安全区、键盘、返回、空态与错误态 |
+| [#39](https://github.com/cumbersun/familyup/issues/39) | 1.5 | App 样式对齐家庭成长原型 | 1.4 | 1 | 对齐 `docs/UI-GUIDELINES.md` 视觉 token 与组件规范，工程构建通过，设备视觉/适配待真机补验 |
 
 ### 2 家庭空间
 
@@ -124,6 +125,19 @@
 | [#32](https://github.com/cumbersun/familyup/issues/32) | 9.1 | 小规模候选环境与运行手册 | 4.5,7.3 | 2 | 验证目标设备安装、升级和回退，选定部署位置后验证迁移、密钥、脱敏日志、告警、停用与回滚，记录候选版本 |
 | [#37](https://github.com/cumbersun/familyup/issues/37) | 9.2 | 试用前审查材料 | 8.5 | 2 | 专业、隐私、供应商和数据处理审查结论可查，明确事件负责人、停止及恢复流程 |
 | [#38](https://github.com/cumbersun/familyup/issues/38) | 9.3 | G1 决议与交付索引 | 9.2 | 1 | 对照 VALIDATION §8 逐条链接证据，缺项或失败不放行，列出修复包及复测版本 |
+
+### 10 sp002 增量工作包（PRD v0.8 / RFC v0.4 MVP 变更，父项 [#40](https://github.com/cumbersun/familyup/issues/40)）
+
+以下增量包归属 sp002 迭代 [#40](https://github.com/cumbersun/familyup/issues/40)，在不扩大 MVP 范围的前提下落实 PRD v0.8 §8.12–13 与 VALIDATION §10 适用 M 分支，L1/L2/P 分支留在后续专项候选。
+
+| Issue | 增量映射 | 交付物 | 前置 | 对应新增验收（仅 M 分支） |
+|---|---|---|---|---|
+| [#41](https://github.com/cumbersun/familyup/issues/41) | 2.3 / 7.2 增量 | 启动路由、授权与基础数据权利 | 2.3, 7.2, 1.5 | UX-01、AT-08、AT-10、AT-15、AT-28、AT-32 |
+| [#42](https://github.com/cumbersun/familyup/issues/42) | 5.4 / 4.2 增量 | 日记安全检查与分析发布门槛 | 4.2, 5.4, #41 | UX-03、AT-09、AT-24、AT-30 |
+| [#43](https://github.com/cumbersun/familyup/issues/43) | 2.3 / 4.2 增量 | 年龄精度、历史资料兼容与指导限制 | 2.3, 4.2, #42 | UX-01、AT-25、AT-29 |
+| [#44](https://github.com/cumbersun/familyup/issues/44) | 5.1 / 6.5 增量 | 顾问取消、来源失效与补充观察 | 5.1, 6.5, #43 | UX-02、UX-04、UX-05、AT-02、AT-26、AT-31 |
+| [#45](https://github.com/cumbersun/familyup/issues/45) | 1.4–1.5 / 8.3 增量 | MVP 容器、页面状态、可选标题与 App 设备回归 | 1.4, 1.5, #44 | AT-01、AT-13、AT-19、AT-20 |
+| [#46](https://github.com/cumbersun/familyup/issues/46) | 8.3–8.4 / 9.3 增量 | MVP 新增验收与 G1 证据同步 | 8.3, 8.4, 9.3, #45 | 汇总 VALIDATION §10 全量 22 项 M 适用用例、复核 AC-01–16 与 G1 决议索引 |
 
 ## 验收追溯与阻塞管理
 

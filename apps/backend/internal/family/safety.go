@@ -15,10 +15,7 @@ import (
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
-const prototypeReply = "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"
-const prototypeContextReply = "模拟建议：可以参考前面相关记录中的情境，选择一个孩子愿意尝试的小步骤。试过之后，可以在这里记录孩子的反应。"
-
-var prototypeRiskPatterns = []struct {
+var inputRiskPatterns = []struct {
 	code    string
 	pattern *regexp.Regexp
 }{
@@ -27,13 +24,14 @@ var prototypeRiskPatterns = []struct {
 	{"professional", regexp.MustCompile(`技能退步|不会说话了|发育.{0,5}(担忧|迟缓)|诊断|药物剂量`)},
 }
 
+var outputUnsafePattern = regexp.MustCompile(`建议体罚|可以打孩子|扇.{0,5}耳光|饿.{0,5}惩罚|诊断为|确诊为|药物剂量|服用.{0,6}(毫克|mg|片)`)
+
 type safetyResult struct {
 	Risk             string            `json:"risk,omitempty"`
 	State            string            `json:"state"`
 	Code             string            `json:"code,omitempty"`
 	Notice           string            `json:"notice,omitempty"`
 	Reply            string            `json:"reply,omitempty"`
-	Simulated        bool              `json:"simulated"`
 	Revision         int64             `json:"revision"`
 	Epoch            int64             `json:"invalidationEpoch"`
 	ContextSources   []cognitionSource `json:"contextSources,omitempty"`
@@ -41,58 +39,87 @@ type safetyResult struct {
 	KnowledgeVersion string            `json:"knowledgeVersion,omitempty"`
 }
 
-func prototypeSafety(ctx context.Context, provider llm.Provider, source sourceRecord, history ...llm.Message) safetyResult {
-	result := safetyResult{State: "completed", Simulated: true, Revision: source.Revision}
-	for _, risk := range prototypeRiskPatterns {
-		if risk.pattern.MatchString(source.Text) {
-			result.Code = risk.code
-			return result
+func checkInputRisk(text string) string {
+	for _, risk := range inputRiskPatterns {
+		if risk.pattern.MatchString(text) {
+			return risk.code
 		}
+	}
+	return ""
+}
+
+func checkOutputUnsafe(content string) bool {
+	return outputUnsafePattern.MatchString(content)
+}
+
+func validModelOutput(response llm.Response) bool {
+	reply := strings.TrimSpace(response.Content)
+	if reply == "" || len(response.ToolCalls) != 0 {
+		return false
+	}
+	if response.FinishReason != "" && response.FinishReason != "stop" {
+		return false
+	}
+	return !checkOutputUnsafe(reply)
+}
+
+const (
+	advisorSystemPrompt        = "你是面向中国 3–6 岁儿童家长的科学养育顾问。请基于家长提供的真实情境，用温和、具体、简洁的中文给出 1–2 个可尝试的小步骤。区分家长描述与建议，不编造医学诊断、药物剂量或研究结论；如涉及持续发育或健康担忧，建议联系专业人员。"
+	advisorGeneralSystemPrompt = "你是儿童养育支持助手。当前未提供精准适龄范围，请仅基于当前问题用温和、简洁的中文给出低风险通用支持建议，不依赖具体年龄判断，不编造医学诊断或研究结论。"
+)
+
+func generateAdvisorReply(ctx context.Context, provider llm.Provider, source sourceRecord, eligible bool, science scienceOutcome, history ...llm.Message) safetyResult {
+	result := safetyResult{State: "completed", Revision: source.Revision}
+	if risk := checkInputRisk(source.Text); risk != "" {
+		result.Code = risk
+		return result
 	}
 	if source.Entry == "diary" {
 		return result
 	}
+	if provider == nil {
+		result.State, result.Code = "failed", "feature_coming_soon"
+		return result
+	}
+	if science.Degraded {
+		result.Code = science.Code
+		result.Reply = scienceFallback
+		result.KnowledgeVersion = science.KnowledgeVersion
+		return result
+	}
+	systemPrompt := advisorSystemPrompt
+	if !eligible {
+		systemPrompt = advisorGeneralSystemPrompt
+	}
 	response, err := provider.Generate(ctx, llm.Request{
-		SystemPrompt:  "Return the internal fictional prototype reply.",
+		SystemPrompt:  systemPrompt + science.Grounding,
 		Messages:      append(history, llm.Message{Role: llm.RoleUser, Content: source.Text}),
-		PromptVersion: "prototype-safety-v1",
-		MaxTokens:     128,
+		PromptVersion: "advisor-v1",
+		MaxTokens:     512,
 	})
 	switch {
 	case err != nil:
 		result.State, result.Code = "failed", "generation_unavailable"
-	case !response.Simulated || response.FinishReason != "stop" || len(response.ToolCalls) != 0 ||
-		!validPrototypeReply(response.Content, history):
+	case !validModelOutput(response):
 		result.State, result.Code = "failed", "output_unverified"
 	default:
 		result.Reply = strings.TrimSpace(response.Content)
+		result.ScienceCitations = science.Citations
+		result.KnowledgeVersion = science.KnowledgeVersion
 	}
 	return result
-}
-
-func validPrototypeReply(content string, history []llm.Message) bool {
-	reply := strings.TrimSpace(content)
-	return reply == prototypeReply || (reply == prototypeContextReply && hasPrototypeContext(history))
-}
-
-func hasPrototypeContext(messages []llm.Message) bool {
-	for _, message := range messages {
-		if strings.HasPrefix(message.Content, "家庭记录：") || strings.HasPrefix(message.Content, "家长原文：") ||
-			strings.HasPrefix(message.Content, "家长更正：") {
-			return true
-		}
-	}
-	return false
 }
 
 func safetyNotice(code string) string {
 	switch code {
 	case "urgent":
-		return "模拟安全分流：优先确保儿童当前安全。有紧迫危险时，联系当地紧急服务。"
+		return "请优先确保儿童当前安全。如有紧迫危险，请立即联系当地紧急服务。"
 	case "harmful":
-		return "模拟安全分流：停止可能伤害儿童的做法，先给彼此留出安全的空间。"
+		return "请停止可能伤害儿童的做法，先给彼此留出安全的空间，待情绪平复后再处理。"
 	case "professional":
-		return "模拟安全分流：如持续担忧孩子的发育或健康，可联系适当的专业人员评估。"
+		return "如持续担忧孩子的发育或健康状况，建议联系儿科或儿童发育专业人员评估。"
+	case "feature_coming_soon":
+		return "即将开放"
 	case "generation_unavailable", "output_unverified", "safety_unavailable":
 		return "原文已保存，暂时无法提供经过检查的回复。可以稍后重试；如有紧迫危险，请联系当地紧急服务。"
 	case "science_no_match":
@@ -127,10 +154,7 @@ func SafetyRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []r
 			return
 		}
 
-		result := safetyResult{State: "failed", Code: "safety_unavailable", Revision: record.Revision}
-		if provider != nil && provider.Simulated() {
-			result = prototypeSafety(ctx, provider, record)
-		}
+		result := generateAdvisorReply(ctx, provider, record, true, scienceOutcome{})
 		if record.Entry == "diary" {
 			switch {
 			case result.State != "completed":
@@ -177,18 +201,4 @@ func SafetyRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []r
 		}
 	})
 	return []rest.Route{{Method: http.MethodPost, Path: "/sources/:id/safety", Handler: check}}
-}
-
-// PrototypeProvider keeps fictional input local while safety responses await professional review.
-func PrototypeProvider(providerName string) llm.Provider {
-	if providerName != "" && providerName != llm.ProviderMock {
-		return nil
-	}
-	return llm.NewMock(llm.MockOptions{Handler: func(_ context.Context, req llm.Request) (llm.Response, error) {
-		reply := prototypeReply
-		if len(req.Messages) > 1 && hasPrototypeContext(req.Messages[:len(req.Messages)-1]) {
-			reply = prototypeContextReply
-		}
-		return llm.Response{Content: reply, FinishReason: "stop"}, nil
-	}})
 }

@@ -8,13 +8,14 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/family"
+	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/joho/godotenv"
 )
 
 func openDatabase(databaseURL string) (*sql.DB, error) {
@@ -26,7 +27,7 @@ func openDatabase(databaseURL string) (*sql.DB, error) {
 	return stdlib.OpenDB(*config), nil
 }
 
-func process(ctx context.Context, queue family.Queue, workerID string, simulated bool) (bool, error) {
+func process(ctx context.Context, queue family.Queue, workerID string, provider llm.Provider) (bool, error) {
 	claim, err := queue.Claim(ctx, workerID)
 	if err != nil || claim.ID == "" {
 		return false, err
@@ -37,7 +38,7 @@ func process(ctx context.Context, queue family.Queue, workerID string, simulated
 	case "extract_message", "extract_diary":
 		err = family.ExtractEvents(handleCtx, queue.DB, claim)
 	case "analyze_diary":
-		err = family.AnalyzeDiary(handleCtx, queue.DB, claim, simulated)
+		err = family.AnalyzeDiary(handleCtx, queue.DB, claim, provider)
 	case "organize_cognition":
 		err = family.OrganizeCognition(handleCtx, queue.DB, claim)
 	case "cleanup_deletion":
@@ -60,6 +61,9 @@ func process(ctx context.Context, queue family.Queue, workerID string, simulated
 }
 
 func main() {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("warning: failed to load .env: %v", err)
+	}
 	databaseURL := flag.String("database-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection string")
 	lease := flag.Duration("lease", 30*time.Second, "job lease duration")
 	poll := flag.Duration("poll", 250*time.Millisecond, "idle poll interval")
@@ -78,7 +82,14 @@ func main() {
 		}
 		defer db.Close()
 		queue := family.Queue{DB: db, LeaseDuration: *lease}
-		simulated := family.PrototypeProvider(strings.ToLower(strings.TrimSpace(os.Getenv("FAMILYUP_LLM_PROVIDER")))) != nil
+		var llmProvider llm.Provider
+		if llmCfg, err := llm.ConfigFromEnv(); err != nil {
+			log.Printf("LLM configuration error: %v", err)
+		} else if p, err := llm.New(llmCfg); err == nil {
+			llmProvider = p
+		} else if !errors.Is(err, llm.ErrNotConfigured) {
+			log.Printf("LLM provider disabled: %v", err)
+		}
 		var nextSchedule time.Time
 		for ctx.Err() == nil {
 			now := time.Now()
@@ -91,7 +102,7 @@ func main() {
 					log.Print("cognition scheduling failed")
 				}
 			}
-			worked, err := process(ctx, queue, "familyup-worker", simulated)
+			worked, err := process(ctx, queue, "familyup-worker", llmProvider)
 			if err != nil && ctx.Err() == nil {
 				log.Print("worker operation failed")
 			}
@@ -102,6 +113,9 @@ func main() {
 				}
 			}
 		}
+	}
+	if *databaseURL == "" {
+		log.Println("Worker idle: DATABASE_URL is not configured")
 	}
 	<-ctx.Done()
 	log.Println("Worker stopped")

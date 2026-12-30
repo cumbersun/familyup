@@ -27,11 +27,27 @@ type scienceOutcome struct {
 	Notice           string
 	KnowledgeVersion string
 	Citations        []scienceCitation
+	Grounding        string
+}
+
+const scienceFallback = "可以先记录具体情境、孩子的反应和你已经尝试的方法。如持续担忧孩子的发展，可以带着这些记录咨询专业人员。"
+
+func scienceGrounding(session *knowledge.Session, citations []scienceCitation) string {
+	var evidence strings.Builder
+	evidence.WriteString("\n涉及科学、适龄或效果的判断，只能依据以下已核验资料。保留资料的适用限制。资料无法支持判断时，只给一般性支持。\n")
+	for _, citation := range citations {
+		doc, ok := session.Consulted(citation.ID)
+		if ok {
+			evidence.WriteString(doc.Title + "\n" + doc.Markdown + "\n限制：" + doc.Limitations + "\n")
+		}
+	}
+	return evidence.String()
 }
 
 var scienceMustSearchPattern = regexp.MustCompile(
 	`里程碑|适龄|正常吗|同龄|发展水平|大运动|精细动作|语言发育|几岁应该|这个年龄|` +
 		`科学依据|研究表明|循证|有效吗|管用吗|心理学|依恋|情绪引导|正面管教|奖惩|屏幕时间|` +
+		`(?:[一二两三四五六七八九十0-9]+\s*岁|这个阶段).{0,24}(还不会|还不能|担心|算晚|落后)|` +
 		`游戏.{0,6}(发展|能力|作用)|阅读.{0,6}(发展|能力|作用)`,
 )
 
@@ -208,6 +224,7 @@ func retrieveScience(ctx context.Context, library *knowledge.Library, age int, t
 		Verified:         true,
 		KnowledgeVersion: library.Version(),
 		Citations:        verified,
+		Grounding:        scienceGrounding(session, verified),
 	}
 }
 
@@ -295,6 +312,7 @@ func retrieveScienceWithProvider(ctx context.Context, library *knowledge.Library
 				Verified:         true,
 				KnowledgeVersion: library.Version(),
 				Citations:        verified,
+				Grounding:        scienceGrounding(session, verified),
 			}, true
 		}
 		if usedTools {

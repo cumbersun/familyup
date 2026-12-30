@@ -306,7 +306,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
       ) : (
         <>
-          {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed}
+          {tab === 'advisor' && <AdvisorScreen invalidationEpoch={profileState?.invalidationEpoch} token={session.token} guidanceAllowed={guidanceAllowed}
             initialConversation={linkedConversation} onDirtyChange={setAdvisorDirty}
             onReturnToDiary={linkedConversation ? () => {
               setLinkedConversation(undefined);
@@ -314,7 +314,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
             } : undefined} />}
           {(tab === 'journal' || linkedConversation) && (
             <View style={tab === 'journal' ? styles.content : styles.hidden}>
-              <DiaryScreen token={session.token} suspended={tab !== 'journal'} onDirtyChange={setDiaryDirty}
+              <DiaryScreen invalidationEpoch={profileState?.invalidationEpoch} token={session.token} suspended={tab !== 'journal'} onDirtyChange={setDiaryDirty}
                 onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
                 onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />
             </View>

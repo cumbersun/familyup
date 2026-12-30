@@ -16,17 +16,16 @@ import (
 )
 
 const (
-	ProviderMock             = "mock"
 	ProviderOpenAICompatible = "openai_compatible"
 
-	DefaultModel      = "whisper-1"
-	DefaultTimeout    = 30 * time.Second
-	MaxAudioBytes     = 5 * 1024 * 1024
-	MaxResponseBytes  = 1 * 1024 * 1024
-	MockTranscript    = "模拟语音转写：孩子今天在家里主动整理了自己的绘本。"
+	DefaultModel     = "whisper-1"
+	DefaultTimeout   = 30 * time.Second
+	MaxAudioBytes    = 5 * 1024 * 1024
+	MaxResponseBytes = 1 * 1024 * 1024
 )
 
 var (
+	ErrNotConfigured = errors.New("stt provider not configured")
 	ErrInvalidConfig = errors.New("invalid stt configuration")
 	ErrInvalidInput  = errors.New("invalid stt audio input")
 	ErrUnauthorized  = errors.New("stt authentication failed")
@@ -52,15 +51,13 @@ type Request struct {
 }
 
 type Result struct {
-	Text      string `json:"text"`
-	Provider  string `json:"provider"`
-	Simulated bool   `json:"simulated"`
-	Notice    string `json:"notice,omitempty"`
+	Text     string `json:"text"`
+	Provider string `json:"provider"`
+	Notice   string `json:"notice,omitempty"`
 }
 
 type Provider interface {
 	Name() string
-	Simulated() bool
 	Transcribe(ctx context.Context, req Request) (Result, error)
 }
 
@@ -82,9 +79,6 @@ func ConfigFromEnv() (Config, error) {
 		Model:    strings.TrimSpace(os.Getenv("FAMILYUP_STT_MODEL")),
 		Timeout:  DefaultTimeout,
 	}
-	if cfg.Provider == "" {
-		cfg.Provider = ProviderMock
-	}
 	if cfg.Model == "" {
 		cfg.Model = DefaultModel
 	}
@@ -101,15 +95,13 @@ func ConfigFromEnv() (Config, error) {
 func New(cfg Config) (Provider, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {
-		provider = ProviderMock
+		return nil, ErrNotConfigured
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
 	switch provider {
-	case ProviderMock:
-		return &mockProvider{}, nil
 	case ProviderOpenAICompatible:
 		if strings.TrimSpace(cfg.APIKey) == "" {
 			return nil, fmt.Errorf("%w: FAMILYUP_STT_API_KEY is required", ErrInvalidConfig)
@@ -166,23 +158,6 @@ func validateRequest(req Request) (string, error) {
 	return ext, nil
 }
 
-type mockProvider struct{}
-
-func (m *mockProvider) Name() string    { return ProviderMock }
-func (m *mockProvider) Simulated() bool { return true }
-
-func (m *mockProvider) Transcribe(_ context.Context, req Request) (Result, error) {
-	if _, err := validateRequest(req); err != nil {
-		return Result{}, err
-	}
-	return Result{
-		Text:      MockTranscript,
-		Provider:  ProviderMock,
-		Simulated: true,
-		Notice:    "当前为模拟语音转文字结果，请检查和编辑后再保存。录音仅临时处理，不会长期存储。",
-	}, nil
-}
-
 type openAICompatibleProvider struct {
 	apiKey  string
 	baseURL string
@@ -190,8 +165,7 @@ type openAICompatibleProvider struct {
 	client  *http.Client
 }
 
-func (p *openAICompatibleProvider) Name() string    { return ProviderOpenAICompatible }
-func (p *openAICompatibleProvider) Simulated() bool { return false }
+func (p *openAICompatibleProvider) Name() string { return ProviderOpenAICompatible }
 
 func (p *openAICompatibleProvider) Transcribe(ctx context.Context, req Request) (Result, error) {
 	ext, err := validateRequest(req)
@@ -253,8 +227,7 @@ func (p *openAICompatibleProvider) Transcribe(ctx context.Context, req Request) 
 		return Result{}, ErrUnavailable
 	}
 	return Result{
-		Text:      strings.TrimSpace(payload.Text),
-		Provider:  ProviderOpenAICompatible,
-		Simulated: false,
+		Text:     strings.TrimSpace(payload.Text),
+		Provider: ProviderOpenAICompatible,
 	}, nil
 }

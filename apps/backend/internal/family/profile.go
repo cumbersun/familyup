@@ -31,10 +31,11 @@ type profile struct {
 }
 
 type profileState struct {
-	PolicyVersion    string     `json:"policyVersion"`
-	ConsentGranted   bool       `json:"consentGranted"`
-	ConsentGrantedAt *time.Time `json:"consentGrantedAt,omitempty"`
-	Profile          *profile   `json:"profile"`
+	InvalidationEpoch int64      `json:"invalidationEpoch"`
+	PolicyVersion     string     `json:"policyVersion"`
+	ConsentGranted    bool       `json:"consentGranted"`
+	ConsentGrantedAt  *time.Time `json:"consentGrantedAt,omitempty"`
+	Profile           *profile   `json:"profile"`
 }
 
 const (
@@ -79,12 +80,12 @@ func readProfile(ctx context.Context, db jobStore, userID string) (profileState,
 	var kind, background sql.NullString
 	err := db.QueryRowContext(ctx, `
 		SELECT c.id IS NOT NULL, c.granted_at, p.age_years, p.age_as_of, p.age_kind, p.birth_month,
-		       p.background, (now() AT TIME ZONE f.timezone)::date
+		       p.background, (now() AT TIME ZONE f.timezone)::date, f.invalidation_epoch
 		FROM familyup.families f
 		LEFT JOIN familyup.consents c ON c.family_id = f.id AND c.policy_version = $2 AND c.revoked_at IS NULL
 		LEFT JOIN familyup.profiles p ON p.family_id = f.id AND c.id IS NOT NULL
 		WHERE f.owner_id = $1 AND f.status = 'active'
-	`, userID, policyVersion).Scan(&state.ConsentGranted, &grantedAt, &years, &asOf, &kind, &birth, &background, &today)
+	`, userID, policyVersion).Scan(&state.ConsentGranted, &grantedAt, &years, &asOf, &kind, &birth, &background, &today, &state.InvalidationEpoch)
 	if err != nil {
 		return state, err
 	}
@@ -254,6 +255,11 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 				age_as_of = EXCLUDED.age_as_of, background = EXCLUDED.background,
 				age_kind = EXCLUDED.age_kind, birth_month = EXCLUDED.birth_month,
 				revision = familyup.profiles.revision + 1
+			WHERE profiles.background IS DISTINCT FROM EXCLUDED.background
+			   OR profiles.age_kind IS DISTINCT FROM EXCLUDED.age_kind
+			   OR profiles.birth_month IS DISTINCT FROM EXCLUDED.birth_month
+			   OR (EXCLUDED.age_kind <> 'birth_month' AND
+			       (profiles.age_years, profiles.age_as_of) IS DISTINCT FROM (EXCLUDED.age_years, EXCLUDED.age_as_of))
 		`, familyID, reported, today, input.Background, input.AgeKind, birth)
 	}
 	if err != nil {

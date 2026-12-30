@@ -3,6 +3,7 @@ package family
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -52,8 +53,15 @@ func TestRetrieveScienceVerifiedAndDegradations(t *testing.T) {
 		t.Fatalf("expected ordinary text to skip science search, got %+v", plain)
 	}
 
+	if implicit := retrieveScience(ctx, nil, 4, "四岁还不会双脚跳，我该担心吗？", nil); !implicit.Required || !implicit.Degraded {
+		t.Fatalf("expected implicit milestone concern to require evidence, got %+v", implicit)
+	}
+
 	// 2. Must-search age-applicable match succeeds with verified citation.
 	ok := retrieveScience(ctx, lib, 4, "游戏对发展有什么作用？有科学依据吗？", nil)
+	if !strings.Contains(ok.Grounding, "3-5岁儿童在自主游戏中练习探索和表达") {
+		t.Fatalf("expected approved source text in generation grounding, got %q", ok.Grounding)
+	}
 	if !ok.Required || !ok.Verified || ok.Degraded || len(ok.Citations) != 1 ||
 		ok.Citations[0].ID != "fictional-play-3-5" || ok.Citations[0].Version != "1.2.0" || ok.KnowledgeVersion != "1.0.0" {
 		t.Fatalf("expected verified science citation, got %+v", ok)
@@ -82,17 +90,27 @@ func TestRetrieveScienceVerifiedAndDegradations(t *testing.T) {
 	}
 }
 
+type testScienceProvider struct {
+	handler func(context.Context, llm.Request) (llm.Response, error)
+}
+
+func (p *testScienceProvider) Name() string  { return llm.ProviderNvidia }
+func (p *testScienceProvider) Model() string { return llm.DefaultNvidiaModel }
+func (p *testScienceProvider) Generate(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return p.handler(ctx, req)
+}
+
 func TestRetrieveScienceProviderCitationsAndFabricationRejection(t *testing.T) {
 	lib := testScienceLibrary(t)
 	ctx := context.Background()
 
 	// Fabricated citation (ID never consulted) must be rejected and degraded.
-	fabricatedProvider := llm.NewMock(llm.MockOptions{Handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
+	fabricatedProvider := &testScienceProvider{handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
 		return llm.Response{
 			Content:      `{"citations":[{"id":"fabricated-doc","version":"9.9.9"}]}`,
 			FinishReason: "stop",
 		}, nil
-	}})
+	}}
 	fab := retrieveScience(ctx, lib, 4, "游戏对发展有什么科学依据？", fabricatedProvider)
 	if !fab.Degraded || fab.Verified || fab.Code != "citation_unverified" || len(fab.Citations) != 0 {
 		t.Fatalf("expected fabricated citation rejection, got %+v", fab)
@@ -100,7 +118,7 @@ func TestRetrieveScienceProviderCitationsAndFabricationRejection(t *testing.T) {
 
 	// Version mismatch even after reading must be rejected and degraded.
 	step := 0
-	wrongVersionProvider := llm.NewMock(llm.MockOptions{Handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
+	wrongVersionProvider := &testScienceProvider{handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
 		step++
 		if step == 1 {
 			return llm.Response{
@@ -116,7 +134,7 @@ func TestRetrieveScienceProviderCitationsAndFabricationRejection(t *testing.T) {
 			Content:      `{"citations":[{"id":"fictional-play-3-5","version":"9.9.9"}]}`,
 			FinishReason: "stop",
 		}, nil
-	}})
+	}}
 	verMismatch := retrieveScience(ctx, lib, 4, "游戏对发展有什么科学依据？", wrongVersionProvider)
 	if !verMismatch.Degraded || verMismatch.Verified || verMismatch.Code != "citation_unverified" || len(verMismatch.Citations) != 0 {
 		t.Fatalf("expected version mismatch rejection, got %+v", verMismatch)
@@ -124,7 +142,7 @@ func TestRetrieveScienceProviderCitationsAndFabricationRejection(t *testing.T) {
 
 	// Valid tool loop (search -> read -> cite consulted ID+version) succeeds.
 	loopStep := 0
-	validProvider := llm.NewMock(llm.MockOptions{Handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
+	validProvider := &testScienceProvider{handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
 		loopStep++
 		switch loopStep {
 		case 1:
@@ -151,14 +169,14 @@ func TestRetrieveScienceProviderCitationsAndFabricationRejection(t *testing.T) {
 				FinishReason: "stop",
 			}, nil
 		}
-	}})
+	}}
 	valid := retrieveScience(ctx, lib, 4, "游戏对发展有什么科学依据？", validProvider)
 	if !valid.Verified || valid.Degraded || len(valid.Citations) != 1 || valid.Citations[0].ID != "fictional-play-3-5" {
 		t.Fatalf("expected valid tool loop citation, got %+v", valid)
 	}
 
 	// Budget exhaustion during tool loop degrades cleanly with science_unavailable.
-	loopForever := llm.NewMock(llm.MockOptions{Handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
+	loopForever := &testScienceProvider{handler: func(_ context.Context, _ llm.Request) (llm.Response, error) {
 		return llm.Response{
 			ToolCalls: []llm.ToolCall{{
 				ID:        "tc-loop",
@@ -167,7 +185,7 @@ func TestRetrieveScienceProviderCitationsAndFabricationRejection(t *testing.T) {
 			}},
 			FinishReason: "tool_calls",
 		}, nil
-	}})
+	}}
 	exhausted := retrieveScience(ctx, lib, 4, "游戏对发展有什么科学依据？", loopForever)
 	if !exhausted.Degraded || exhausted.Verified || exhausted.Code != "science_unavailable" || len(exhausted.Citations) != 0 {
 		t.Fatalf("expected budget exhaustion degradation, got %+v", exhausted)

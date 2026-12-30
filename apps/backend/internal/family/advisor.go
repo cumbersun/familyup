@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
@@ -111,7 +112,7 @@ func createAdvisorConversation(w http.ResponseWriter, r *http.Request, tx *sql.T
 		return
 	}
 	input.Title = strings.TrimSpace(input.Title)
-	if strings.ContainsRune(input.Title, 0) {
+	if !validRecordTitle(input.Title) {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
@@ -386,7 +387,7 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 		profile, err := readProfile(ctx, tx, userID)
 		eligible := profile.Profile != nil && profile.Profile.PersonalizedGuidanceAllowed
 		var history, contextBlocks []advisorContextBlock
-		if err == nil && eligible && provider != nil && provider.Simulated() {
+		if err == nil && eligible && provider != nil {
 			history, err = advisorHistory(r, tx, familyID, id)
 			if err == nil {
 				contextBlocks, err = advisorContext(ctx, tx, familyID, record, history)
@@ -403,47 +404,53 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 			return
 		}
 
+		finished := false
+		defer func() {
+			if finished {
+				return
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			_, _ = db.ExecContext(cleanup, `
+				UPDATE familyup.advisor_attempts
+				SET result = '{"state":"failed","code":"generation_unavailable"}'::jsonb
+				WHERE family_id = $1 AND source_id = $2 AND attempt = $3 AND result IS NULL
+			`, familyID, id, attempt)
+		}()
+
+		generation, cancelGeneration := context.WithTimeout(ctx, 45*time.Second)
+		defer cancelGeneration()
 		modelMessages, contextRefs := advisorModelInput(contextBlocks, history)
 		refs := append(contextRefs, SourceRef{SourceID: id, Revision: record.Revision})
 		check := CommitCheck{FamilyID: familyID, ExpectedEpoch: &epoch, Sources: refs}
-		result := safetyResult{State: "failed", Code: "safety_unavailable", Revision: record.Revision}
-		if provider != nil && provider.Simulated() {
-			if !eligible {
-				record.Entry = "diary"
+		if err := CommitWithCheck(ctx, db, check, func(tx *sql.Tx) error {
+			return checkAdvisorConsent(ctx, tx, userID)
+		}); err != nil {
+			if errors.Is(err, ErrFamilyInactive) || errors.Is(err, ErrStaleEpoch) || errors.Is(err, ErrStaleSource) {
+				profileError(w, r, http.StatusConflict, "source_changed")
+			} else {
+				profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 			}
-			if err := CommitWithCheck(ctx, db, check, func(tx *sql.Tx) error {
-				return checkAdvisorConsent(ctx, tx, userID)
-			}); err != nil {
-				if errors.Is(err, ErrFamilyInactive) || errors.Is(err, ErrStaleEpoch) || errors.Is(err, ErrStaleSource) {
-					profileError(w, r, http.StatusConflict, "source_changed")
-				} else {
-					profileError(w, r, http.StatusServiceUnavailable, "unavailable")
-				}
-				return
+			return
+		}
+		var science scienceOutcome
+		if provider != nil && checkInputRisk(record.Text) == "" && needsScienceSearch(record.Text) {
+			if age, precise := profile.Profile.exactGuidanceAge(); precise {
+				science = retrieveScience(generation, library, age, record.Text, provider)
+			} else {
+				science = scienceOutcome{Degraded: true, Code: "age_scope"}
 			}
-			result = prototypeSafety(ctx, provider, record, modelMessages...)
-			if result.Reply != "" {
-				for _, block := range contextBlocks {
-					for _, source := range block.Sources {
-						result.ContextSources = append(result.ContextSources, cognitionSource{ID: source.SourceID, Revision: source.Revision})
-					}
-				}
-			}
-			if age, precise := profile.Profile.exactGuidanceAge(); precise && result.State == "completed" && result.Code == "" && needsScienceSearch(record.Text) {
-				outcome := retrieveScience(ctx, library, age, record.Text, provider)
-				result.KnowledgeVersion = outcome.KnowledgeVersion
-				if outcome.Verified {
-					result.ScienceCitations = outcome.Citations
-				} else if outcome.Degraded {
-					result.Code = outcome.Code
-					result.ScienceCitations = nil
-					result.Reply = prototypeReply
+		}
+		result := generateAdvisorReply(generation, provider, record, eligible, science, modelMessages...)
+		if result.Reply != "" {
+			for _, block := range contextBlocks {
+				for _, source := range block.Sources {
+					result.ContextSources = append(result.ContextSources, cognitionSource{ID: source.SourceID, Revision: source.Revision})
 				}
 			}
-			if !eligible && result.Code == "" {
-				result.Code = "age_scope"
-				result.Reply = prototypeReply
-			}
+		}
+		if !eligible && result.State == "completed" && result.Code == "" {
+			result.Code = "age_scope"
 		}
 		result.Epoch = epoch
 		result.Notice = safetyNotice(result.Code)
@@ -470,6 +477,7 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 		case err != nil:
 			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		default:
+			finished = true
 			httpx.WriteJsonCtx(ctx, w, http.StatusOK, result)
 		}
 	}

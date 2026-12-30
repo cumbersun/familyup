@@ -165,51 +165,51 @@ V5 为可选探索性随访（建议 4–8 周），不新增产品内量表或�
 
 ## 10. PRD v0.8 新增验收登记
 
-以下为待执行验收索引；PRD §11 为权威用例定义。M 适用项须纳入 G1，混合阶段用例只执行 M 分支；L1/L2/P 分支在对应专项放行前执行，不扩大 MVP。所有新增项 not-run。
+以下为待执行验收索引；PRD §11 为权威用例定义。M 适用项须纳入 G1，混合阶段用例只执行 M 分支；L1/L2/P 分支在对应专项放行前执行，不扩大 MVP。`sp002-rc1`（Schema 20）下全部 22 项 M 适用项的后端 PG16 自动化验证已通过，但因目标设备走查与外部审查未就绪，综合状态如实记为 `blocked`（详见 [sp002-mvp-acceptance.md](validation/sp002-mvp-acceptance.md)）；L1/L2/P 专属项保持 `not-run`。
 
 | 用例 | 范围 | 状态 |
 |---|---|---|
-| UX-01 | M | not-run |
-| UX-02 | M | not-run |
-| UX-03 | M | not-run |
-| UX-04 | M | not-run |
-| UX-05 | M | not-run |
+| UX-01 | M | blocked |
+| UX-02 | M | blocked |
+| UX-03 | M | blocked |
+| UX-04 | M | blocked |
+| UX-05 | M | blocked |
 | UX-06 | L1 | not-run |
 | UX-07 | L2 | not-run |
 | UX-08 | P | not-run |
 | UX-09 | P | not-run |
-| AT-01 | M | not-run |
-| AT-02 | M/L1 | not-run |
+| AT-01 | M | blocked |
+| AT-02 | M/L1 | blocked |
 | AT-03 | L1 | not-run |
 | AT-04 | L1 | not-run |
 | AT-05 | L2 | not-run |
 | AT-06 | L2 | not-run |
 | AT-07 | P | not-run |
-| AT-08 | M | not-run |
-| AT-09 | M/L1 | not-run |
-| AT-10 | M | not-run |
+| AT-08 | M | blocked |
+| AT-09 | M/L1 | blocked |
+| AT-10 | M | blocked |
 | AT-11 | P | not-run |
 | AT-12 | P | not-run |
-| AT-13 | M/L1/L2/P | not-run |
+| AT-13 | M/L1/L2/P | blocked |
 | AT-14 | L1/L2/P | not-run |
-| AT-15 | M | not-run |
+| AT-15 | M | blocked |
 | AT-16 | L2 | not-run |
 | AT-17 | L2 | not-run |
 | AT-18 | P | not-run |
-| AT-19 | M/L1/L2/P | not-run |
-| AT-20 | M/L1/L2/P | not-run |
+| AT-19 | M/L1/L2/P | blocked |
+| AT-20 | M/L1/L2/P | blocked |
 | AT-21 | L1 | not-run |
 | AT-22 | L1 | not-run |
 | AT-23 | L2 | not-run |
-| AT-24 | M | not-run |
-| AT-25 | M/L2 | not-run |
-| AT-26 | M | not-run |
+| AT-24 | M | blocked |
+| AT-25 | M/L2 | blocked |
+| AT-26 | M | blocked |
 | AT-27 | P | not-run |
-| AT-28 | M/L1 | not-run |
-| AT-29 | M/L2 | not-run |
-| AT-30 | M | not-run |
-| AT-31 | M | not-run |
-| AT-32 | M | not-run |
+| AT-28 | M/L1 | blocked |
+| AT-29 | M/L2 | blocked |
+| AT-30 | M | blocked |
+| AT-31 | M | blocked |
+| AT-32 | M | blocked |
 | AT-33 | P | not-run |
 
 G1 必须包含上述适用 M 项及既有门槛；未来专项须冻结阈值、责任人、停止条件及测试集。不得将文档评审视为测试通过。

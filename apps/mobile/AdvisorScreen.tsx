@@ -1,3 +1,4 @@
+import { ScienceReferences } from './ScienceReferences';
 import { Button, confirmDiscard, Text, TextInput, Landscape, palette, titleFont } from './appearance';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
@@ -14,9 +15,10 @@ function requestKey() {
 }
 
 export function AdvisorScreen({
-  token, guidanceAllowed, initialConversation, onReturnToDiary, onDirtyChange,
+  token, invalidationEpoch, guidanceAllowed, initialConversation, onReturnToDiary, onDirtyChange,
 }: {
   token: string;
+  invalidationEpoch?: number;
   guidanceAllowed: boolean;
   initialConversation?: Conversation;
   onReturnToDiary?: () => void;
@@ -34,7 +36,9 @@ export function AdvisorScreen({
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [moreConversations, setMoreConversations] = useState(false);
-  const [listOffset, setListOffset] = useState(0);
+  const listRef = useRef<FlatList<Conversation>>(null);
+  const savedOffset = useRef(0);
+  const needsRestore = useRef(false);
   const scrollOffset = useRef(0);
   const listLoaded = useRef(false);
   const [error, setError] = useState('');
@@ -50,6 +54,7 @@ export function AdvisorScreen({
     cancelling.current?.abort();
   }, []);
 
+  const [loadedEpoch, setLoadedEpoch] = useState(invalidationEpoch);
   useEffect(() => {
     const controller = new AbortController();
     const timeout = setTimeout(() => {
@@ -63,6 +68,7 @@ export function AdvisorScreen({
           const result = await listMessages(token, controller.signal, activeId);
           if (!controller.signal.aborted) {
             setMessages(result);
+            setLoadedEpoch(invalidationEpoch);
             setHasMore(result.length === 30);
           }
         } else if (!listLoaded.current) {
@@ -93,10 +99,13 @@ export function AdvisorScreen({
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [activeId, reload, token]);
+  }, [activeId, invalidationEpoch, reload, token]);
 
   function openConversation(item: Conversation | null) {
-    if (item) setListOffset(scrollOffset.current);
+    if (item) {
+      savedOffset.current = scrollOffset.current;
+      needsRestore.current = scrollOffset.current > 0;
+    }
     setLoading(true);
     setError('');
     setMessages([]);
@@ -139,13 +148,13 @@ export function AdvisorScreen({
     setReload(previous => previous + 1);
   }
 
-  async function run(action: (signal: AbortSignal) => Promise<void>, failure: string) {
+  async function run(action: (signal: AbortSignal) => Promise<void>, failure: string, timeoutMs = 12000) {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
     setError('');
-    const timeout = setTimeout(() => controller.abort('timeout'), 12000);
+    const timeout = setTimeout(() => controller.abort('timeout'), timeoutMs);
     try {
       await action(controller.signal);
     } catch {
@@ -167,6 +176,7 @@ export function AdvisorScreen({
       createRequest.current = undefined;
       setTitle('');
       setConversations(current => [item, ...current.filter(previous => previous.id !== item.id)]);
+      scrollOffset.current = 0;
       openConversation(item);
     }, '新建失败，请重试。');
   }
@@ -233,7 +243,7 @@ export function AdvisorScreen({
       setFeedbackFor(undefined);
       setMessages(previous => [{ ...item, result: { state: 'generating' } }, ...previous.filter(message => message.id !== item.id)]);
       await generate(item, signal);
-    }, '请求未完成。请查看消息状态并重试。');
+    }, '请求未完成。请查看消息状态并重试。', 60000);
   }
 
   function loadOlder() {
@@ -261,8 +271,14 @@ export function AdvisorScreen({
     return (
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <FlatList
+          ref={listRef}
           contentContainerStyle={styles.list}
-          contentOffset={{ x: 0, y: listOffset }}
+          onContentSizeChange={() => {
+            if (needsRestore.current) {
+              needsRestore.current = false;
+              listRef.current?.scrollToOffset({ offset: savedOffset.current, animated: false });
+            }
+          }}
           onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}
           scrollEventThrottle={32}
           keyboardShouldPersistTaps="handled"
@@ -271,7 +287,7 @@ export function AdvisorScreen({
               <Text accessibilityRole="header" style={styles.title}>顾问</Text>
               <Landscape />
               <Text>咨询标题（选填）</Text>
-              <TextInput accessibilityLabel="咨询标题" value={title} onChangeText={setTitle} editable={!busy} />
+              <TextInput accessibilityLabel="咨询标题" value={title} onChangeText={setTitle} maxLength={120} editable={!busy} />
               <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
               {!guidanceAllowed && <Text>当前年龄资料适用低风险通用指导。可在「我的」更新年龄。</Text>}
               {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
@@ -321,7 +337,7 @@ export function AdvisorScreen({
       <FlatList
         inverted
         contentContainerStyle={styles.list}
-        data={messages}
+        data={loadedEpoch === invalidationEpoch ? messages : []}
         keyExtractor={item => item.id}
         ListFooterComponent={footer}
         renderItem={({ item }) => (
@@ -331,6 +347,7 @@ export function AdvisorScreen({
             {item.result.reply ? (
               <>
                 <Text selectable>顾问建议 · {item.result.reply}</Text>
+                <ScienceReferences citations={item.result.scienceCitations} version={item.result.knowledgeVersion} />
                 {item.result.contextSources?.map((ref, index) => (
                   <Button key={ref.id} title={'查看本轮依据 ' + (index + 1)} disabled={busy} onPress={() => void run(async signal => {
                     let source;
@@ -361,16 +378,16 @@ export function AdvisorScreen({
                 <Button title="记录实践反馈" disabled={busy || !!draft.trim()} onPress={() => setFeedbackFor(item.id)} />
               </>
             ) : null}
-            {item.result.notice ? <Text>{item.result.notice}</Text> : null}
+            {item.result.code === 'feature_coming_soon' ? <Text>即将开放</Text> : item.result.notice ? <Text>{item.result.notice}</Text> : null}
             {item.result.state === 'generating' && <Text accessibilityLiveRegion="polite">回复生成中…</Text>}
             {item.result.state === 'generating' && generation?.id === item.id &&
               <Button title="取消回复" onPress={() => void stopReply(item)} />}
             {item.result.state === 'generating' && !busy && <Button title="刷新消息" onPress={refresh} />}
             {item.result.state === 'cancelled' && <Text>回复已取消，原文已保留。</Text>}
             {item.result.state === 'invalidated' && <Text>此前的回复已失效。可基于当前有效来源重新生成。</Text>}
-            {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) ? (
+            {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) && item.result.code !== 'feature_coming_soon' ? (
               <Button title={item.result.state === 'pending' ? '生成回复' : item.result.state === 'invalidated' ? '重新生成' : '重试回复'}
-                disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。')} />
+                disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。', 55000)} />
             ) : null}
           </View>
         )}

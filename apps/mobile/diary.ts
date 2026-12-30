@@ -1,5 +1,5 @@
 import { request } from './auth';
-import type { Conversation, Reply } from './advisor';
+import type { Conversation, Reply, ScienceCitation } from './advisor';
 
 export type DiaryEntry = {
   id: string;
@@ -51,12 +51,15 @@ export async function checkDiary(token: string, signal: AbortSignal, id: string)
 
 export type DiaryAnalysis = {
   state: 'idle' | 'pending' | 'running' | 'completed' | 'failed';
+  code?: string;
   revision: number;
   safetyState: "unchecked" | "completed" | "failed";
   risk: "allowed" | "response_required" | "unknown";
   delivery: "withheld" | "available";
   invalidationEpoch: number;
   observation?: string;
+  scienceCitations?: ScienceCitation[];
+  knowledgeVersion?: string;
   notice?: string;
 };
 

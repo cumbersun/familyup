@@ -5,7 +5,7 @@ export async function checkHealth(signal: AbortSignal): Promise<boolean> {
     return false;
   }
 
-  const response = await fetch(new URL('/healthz', apiUrl), { signal });
+  const response = await fetch(new URL('/readyz', apiUrl), { signal });
   if (!response.ok) {
     return false;
   }

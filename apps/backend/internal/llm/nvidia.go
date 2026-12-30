@@ -64,9 +64,8 @@ func NewNvidia(cfg NvidiaConfig) (*NvidiaProvider, error) {
 	}, nil
 }
 
-func (n *NvidiaProvider) Name() string    { return ProviderNvidia }
-func (n *NvidiaProvider) Model() string   { return n.model }
-func (n *NvidiaProvider) Simulated() bool { return false }
+func (n *NvidiaProvider) Name() string  { return ProviderNvidia }
+func (n *NvidiaProvider) Model() string { return n.model }
 
 type openAIMessage struct {
 	Role       string `json:"role"`
@@ -103,6 +102,7 @@ type openAIChatResponse struct {
 		Message      struct {
 			Role      string `json:"role"`
 			Content   string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
 			ToolCalls []struct {
 				ID       string `json:"id"`
 				Type     string `json:"type"`
@@ -232,6 +232,10 @@ func (n *NvidiaProvider) Generate(ctx context.Context, req Request) (Response, e
 	}
 
 	choice := decoded.Choices[0]
+	content := strings.TrimSpace(choice.Message.Content)
+	if content == "" {
+		content = strings.TrimSpace(choice.Message.ReasoningContent)
+	}
 	toolCalls := make([]ToolCall, 0, len(choice.Message.ToolCalls))
 	for _, tc := range choice.Message.ToolCalls {
 		args := json.RawMessage(tc.Function.Arguments)
@@ -250,7 +254,7 @@ func (n *NvidiaProvider) Generate(ctx context.Context, req Request) (Response, e
 			Arguments: args,
 		})
 	}
-	if strings.TrimSpace(choice.Message.Content) == "" && len(toolCalls) == 0 {
+	if content == "" && len(toolCalls) == 0 {
 		return Response{}, &ProviderError{
 			Kind:       ErrInvalidResponse,
 			Provider:   ProviderNvidia,
@@ -265,13 +269,12 @@ func (n *NvidiaProvider) Generate(ctx context.Context, req Request) (Response, e
 		modelName = n.model
 	}
 	return Response{
-		Content:          choice.Message.Content,
+		Content:          content,
 		ToolCalls:        toolCalls,
 		Provider:         ProviderNvidia,
 		Model:            modelName,
 		PromptVersion:    req.PromptVersion,
 		KnowledgeVersion: req.KnowledgeVersion,
-		Simulated:        false,
 		FinishReason:     choice.FinishReason,
 		Usage: Usage{
 			PromptTokens:     decoded.Usage.PromptTokens,

@@ -125,7 +125,13 @@ func buildCognition(ctx context.Context, tx *sql.Tx, familyID string) (cognition
 					  )
 				) src
 			) refs ON refs.items IS NOT NULL
-			WHERE e.family_id = f.id AND original.possible_duplicate_of IS NULL
+			WHERE e.family_id = f.id
+			  AND NOT EXISTS (
+			      SELECT FROM familyup.effective_growth_events canonical
+			      WHERE canonical.family_id = e.family_id
+			        AND canonical.id = original.possible_duplicate_of
+			        AND canonical.description = e.description
+			  )
 			  AND NOT EXISTS (SELECT FROM familyup.cognition_suppressed_events suppressed
 			                  WHERE suppressed.family_id = e.family_id AND suppressed.event_id = e.id)
 			UNION ALL

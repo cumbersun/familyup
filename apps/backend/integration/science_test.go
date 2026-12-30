@@ -50,7 +50,7 @@ func fictionalApprovedScienceLibrary(t *testing.T) *knowledge.Library {
 func TestAdvisorAndDiaryScienceRetrievalAndDegradation(t *testing.T) {
 	db := openTestDB(t)
 	lib := fictionalApprovedScienceLibrary(t)
-	provider := family.PrototypeProvider("")
+	provider := newTestLLMProvider("")
 
 	sessions := auth.New(db)
 	mux := http.NewServeMux()
@@ -114,7 +114,8 @@ func TestAdvisorAndDiaryScienceRetrievalAndDegradation(t *testing.T) {
 	}{}
 	fixture.call(t, http.MethodPost, "/advisor/messages/"+msgNoMatch.ID+"/reply", fixture.token, nil, nil, http.StatusOK, &advisorReply)
 	if advisorReply.State != "completed" || advisorReply.Code != "science_no_match" ||
-		len(advisorReply.ScienceCitations) != 0 || advisorReply.Notice == "" {
+		len(advisorReply.ScienceCitations) != 0 || advisorReply.Notice == "" ||
+		!strings.HasPrefix(advisorReply.Reply, "可以先记录具体情境") {
 		t.Fatalf("expected degraded no-match advisor reply, got %+v", advisorReply)
 	}
 
@@ -160,7 +161,7 @@ func TestAdvisorAndDiaryScienceRetrievalAndDegradation(t *testing.T) {
 	fixture.call(t, http.MethodPost, "/diary/"+diarySource.ID+"/analysis", fixture.token,
 		map[string]string{"Idempotency-Key": "sci-analyze-1"}, nil, http.StatusOK, &status)
 	analyzeJob := claimType("analyze_diary")
-	if err := family.AnalyzeDiaryWithKnowledge(t.Context(), db, analyzeJob, true, lib); err != nil {
+	if err := family.AnalyzeDiaryWithKnowledge(t.Context(), db, analyzeJob, provider, lib); err != nil {
 		t.Fatal(err)
 	}
 	fixture.call(t, http.MethodGet, "/diary/"+diarySource.ID+"/analysis", fixture.token, nil, nil, http.StatusOK, &status)

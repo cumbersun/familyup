@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 func TestDiaryOrderAndOriginalIntegrity(t *testing.T) {
 	db := openTestDB(t)
-	provider := family.PrototypeProvider("")
+	provider := newTestLLMProvider("")
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db, provider)
 	type diary struct {
@@ -71,11 +72,11 @@ func TestDiaryOrderAndOriginalIntegrity(t *testing.T) {
 func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	db := openTestDB(t)
 	var prompt []llm.Message
-	valid := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
-	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+	valid := newTestLLMProvider("观察到孩子尝试独立穿衣，可以在下次给孩子留出充足时间并鼓励他的努力。")
+	provider := newTestLLMProviderFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		prompt = req.Messages
 		return valid.Generate(ctx, req)
-	}})
+	})
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db)
 	var stored struct{ ID string }
@@ -96,8 +97,8 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	}
 	path := "/diary/" + stored.ID + "/analysis"
 	type status struct {
-		State, Observation, SafetyState, Risk, Delivery string
-		Revision                                        int
+		State, Code, Notice, Observation, SafetyState, Risk, Delivery string
+		Revision                                                      int
 	}
 	var result status
 	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
@@ -119,16 +120,16 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	if result.State != "running" {
 		t.Fatalf("expected running analysis, got %s", result.State)
 	}
-	if err := family.AnalyzeDiary(t.Context(), db, failed, false); err != nil {
+	if err := family.AnalyzeDiary(t.Context(), db, failed, nil); err != nil {
 		t.Fatal(err)
 	}
 	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
-	if result.State != "failed" || result.Observation != "" {
-		t.Fatal("provider failure did not leave the analysis in a retryable state")
+	if result.State != "failed" || result.Code != "feature_coming_soon" || result.Notice != "即将开放" || result.Observation != "" {
+		t.Fatalf("unconfigured provider did not return coming soon state: %+v", result)
 	}
 	for _, key := range []string{"retry-analysis", "new-analysis"} {
 		start(key)
-		if err := family.AnalyzeDiary(t.Context(), db, claim("analyze_diary"), true); err != nil {
+		if err := family.AnalyzeDiary(t.Context(), db, claim("analyze_diary"), provider); err != nil {
 			t.Fatal(err)
 		}
 		owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
@@ -194,21 +195,35 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 
 func TestMVPOptionalTitlesAndRequiredBody(t *testing.T) {
 	db := openTestDB(t)
-	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
-	var diary struct{ ID, Title, Text string }
+	owner := newQueueFixture(t, db, newTestLLMProvider(""))
+	longTitle := strings.Repeat("标", 121)
+	var diary, sameDiary struct{ ID, Title, Text string }
 	diaryKey := map[string]string{"Idempotency-Key": "mvp-optional-diary-title"}
 	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
 		map[string]string{"entry": "diary", "title": "仅有标题", "text": "  "}, http.StatusBadRequest, nil)
 	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
-		map[string]string{"entry": "diary", "title": "假日", "text": "虚构日记原文"}, http.StatusCreated, &diary)
-	if diary.Title != "假日" || diary.Text != "虚构日记原文" {
-		t.Fatalf("unexpected diary record: %+v", diary)
+		map[string]string{"entry": "diary", "title": longTitle, "text": "虚构日记原文"}, http.StatusBadRequest, nil)
+	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
+		map[string]string{"entry": "diary", "title": "  假日  ", "text": "虚构日记原文"}, http.StatusCreated, &diary)
+	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
+		map[string]string{"entry": "diary", "title": "假日", "text": "虚构日记原文"}, http.StatusOK, &sameDiary)
+	if diary.Title != "假日" || diary.Text != "虚构日记原文" || diary != sameDiary {
+		t.Fatalf("unexpected diary record: %+v / %+v", diary, sameDiary)
 	}
 	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
 		map[string]any{"text": "旧客户端编辑", "expectedRevision": 1}, http.StatusOK, &diary)
 	if diary.Title != "假日" {
 		t.Fatal("legacy edit omitted the title and erased it")
 	}
+	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
+		map[string]any{"title": longTitle, "text": "超长标题", "expectedRevision": 2}, http.StatusBadRequest, nil)
+	var cleared struct{ ID, Title, Text string }
+	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
+		map[string]any{"title": "   ", "text": "清空标题编辑", "expectedRevision": 2}, http.StatusOK, &cleared)
+	if cleared.Title != "" {
+		t.Fatalf("whitespace-only title was not normalized to empty: %q", cleared.Title)
+	}
+	diary = cleared
 	var diaries []struct{ ID, Title, Text string }
 	owner.call(t, http.MethodGet, "/diary", owner.token, nil, nil, http.StatusOK, &diaries)
 	if len(diaries) != 1 || diaries[0] != diary {
@@ -218,6 +233,8 @@ func TestMVPOptionalTitlesAndRequiredBody(t *testing.T) {
 	const conversations = "/advisor/conversations"
 	titleKey := map[string]string{"Idempotency-Key": "mvp-optional-advisor-title"}
 	var conversation, same struct{ ID, Title string }
+	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
+		map[string]string{"title": longTitle}, http.StatusBadRequest, nil)
 	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
 		map[string]string{"title": "  虚构咨询  "}, http.StatusOK, &conversation)
 	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,

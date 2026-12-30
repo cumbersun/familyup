@@ -14,11 +14,11 @@ import (
 func TestCognitionCorrectionsAreImmediateAndDurable(t *testing.T) {
 	db := openTestDB(t)
 	var onGenerate func()
-	mock := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
-	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+	base := newTestLLMProvider("可以先记录发生的情境和孩子的反应，下次再一起回顾。")
+	provider := newTestLLMProviderFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		onGenerate()
-		return mock.Generate(ctx, req)
-	}})
+		return base.Generate(ctx, req)
+	})
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db)
 	queue := family.Queue{DB: db, LeaseDuration: time.Minute}
