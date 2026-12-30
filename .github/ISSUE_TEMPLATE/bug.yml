@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请用虚构家庭数据，移除个人信息和密钥。提交后由 `familyup-clarify-issue` 核对范围、依赖和验收。
+        请用虚构家庭数据，移除个人信息和密钥。提交后由 `familyup-issue`（Clarify 阶段）核对范围、依赖和验收。
         当前必需场景经验证 Subagent 通过并推送后，Issue 进入 `task-reviewing`。
   - type: input
     id: wbs
