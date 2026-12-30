@@ -1,5 +1,6 @@
+import { Button, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { BackHandler, Button, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { AuthError } from './auth';
 import {
   correctCognition, readCognition, readCognitionSource,
@@ -149,7 +150,7 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
           <TextInput accessibilityLabel="更正内容" multiline maxLength={16000}
             value={draft} onChangeText={setDraft} editable={!busy} style={styles.input} />
           {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
-          <Button title="保存更正" disabled={busy || !draft.trim()} onPress={submit} />
+          <Button variant="primary" title="保存更正" disabled={busy || !draft.trim()} onPress={submit} />
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -206,9 +207,9 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: 24, paddingVertical: 12, gap: 12 },
-  title: { color: '#18332a', fontSize: 24, fontWeight: '700' },
-  label: { color: '#18332a', fontWeight: '700' },
-  card: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: '#ffffff' },
-  input: { padding: 12, minHeight: 100, borderColor: '#889b8f', backgroundColor: '#ffffff', borderWidth: 1, borderRadius: 12 },
+  content: { paddingHorizontal: 20, paddingVertical: 12, gap: 12 },
+  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  label: { color: palette.ink, fontWeight: '700' },
+  card: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: palette.surface },
+  input: { padding: 12, minHeight: 100, borderColor: palette.fieldBorder, backgroundColor: palette.surface, borderWidth: 1, borderRadius: 14 },
 });

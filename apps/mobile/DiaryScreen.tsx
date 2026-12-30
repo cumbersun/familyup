@@ -1,5 +1,6 @@
+import { Button, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, BackHandler, Button, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import type { Conversation, Reply } from './advisor';
 import { AuthError } from './auth';
 import {
@@ -259,7 +260,7 @@ export function DiaryScreen({
           {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
           {dirty ? <Text>草稿未保存</Text> : null}
           {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
-          <Button title={active ? '保存修改' : '仅记录'} disabled={busy || !text.trim()} onPress={submit} />
+          <Button variant="primary" title={active ? '保存修改' : '仅记录'} disabled={busy || !text.trim()} onPress={submit} />
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -302,7 +303,7 @@ export function DiaryScreen({
           if (!signal.aborted) onContinue(conversation);
         }, '暂时无法打开对话，请重试。')} />
         <Button title="编辑日记" disabled={busy} onPress={() => edit(current)} />
-        <Button title="删除日记" color="#a33" disabled={busy} onPress={() => {
+        <Button title="删除日记" variant="danger" disabled={busy} onPress={() => {
           Alert.alert('删除日记', '删除后该日记及关联分析将被失效和清理，确认删除吗？', [
             { text: '取消', style: 'cancel' },
             {
@@ -331,7 +332,7 @@ export function DiaryScreen({
     <View style={styles.screen}>
       <View style={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>日记</Text>
-        <Button title="新日记" disabled={busy} onPress={() => edit(null)} />
+        <Button variant="primary" title="新日记" disabled={busy} onPress={() => edit(null)} />
         {loading ? <Text accessibilityLiveRegion="polite">正在读取日记…</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
         {error ? <Button title="刷新列表" disabled={busy} onPress={() => {
@@ -354,8 +355,10 @@ export function DiaryScreen({
         }, '加载更多失败，请重试。')} /> : null}
         renderItem={({ item }) => (
           <View style={styles.card}>
-            <Text>{new Date(item.recordedAt ?? item.savedAt).toLocaleDateString('zh-CN')}</Text>
-            <Text numberOfLines={2}>{item.text}</Text>
+            <View style={styles.entryPreview}>
+              <Text style={styles.entryDate}>{new Date(item.recordedAt ?? item.savedAt).toLocaleDateString('zh-CN')}</Text>
+              <Text style={styles.entryExcerpt} numberOfLines={2}>{item.text}</Text>
+            </View>
             <Button title="查看日记" disabled={busy} onPress={() => void run(async signal => {
               const result = await readDiary(token, signal, item.id);
               if (!signal.aborted) {
@@ -383,10 +386,13 @@ export function confirmDiscard(discard: () => void) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { paddingHorizontal: 24, paddingVertical: 12, gap: 12 },
-  section: { color: '#18332a', fontSize: 18, fontWeight: '700' },
-  title: { color: '#18332a', fontSize: 24, fontWeight: '700' },
-  input: { padding: 12, backgroundColor: '#ffffff', borderColor: '#889b8f', borderWidth: 1, borderRadius: 12 },
+  content: { paddingHorizontal: 20, paddingVertical: 12, gap: 12 },
+  section: { color: palette.ink, fontSize: 18, fontWeight: '700' },
+  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  input: { padding: 12, backgroundColor: palette.surface, borderColor: palette.fieldBorder, borderWidth: 1, borderRadius: 14 },
   body: { minHeight: 140 },
-  card: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: '#ffffff' },
+  entryPreview: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'baseline' },
+  entryDate: { color: palette.muted, fontSize: 14, fontVariant: ['tabular-nums'] },
+  entryExcerpt: { flexGrow: 1, flexBasis: 120 },
+  card: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: palette.surface },
 });

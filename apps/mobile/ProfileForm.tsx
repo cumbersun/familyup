@@ -1,5 +1,6 @@
+import { Button, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { BackHandler, Button, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet } from 'react-native';
 import { AuthError, requestProfile, type ProfileState } from './auth';
 
 type Props = {
@@ -110,7 +111,7 @@ export function ProfileForm({
           value={background} editable={!busy} onChangeText={setBackground} />
         {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
         {exitFailed && <Text accessibilityLiveRegion="polite">退出失败，请检查网络后重试。</Text>}
-        <Button title={firstProfile ? '保存并进入' : '保存资料'} onPress={() => void save()} disabled={busy || exitDisabled} />
+        <Button variant="primary" title={firstProfile ? '保存并进入' : '保存资料'} onPress={() => void save()} disabled={busy || exitDisabled} />
         <Button title={exitLabel} onPress={onExit} disabled={busy || exitDisabled} />
       </ScrollView>
     </KeyboardAvoidingView>
@@ -120,9 +121,9 @@ export function ProfileForm({
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   form: { padding: 24, gap: 12 },
-  title: { color: '#18332a', fontSize: 28, fontWeight: '700' },
-  heading: { color: '#18332a', fontSize: 20, fontWeight: '600' },
+  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  heading: { color: palette.ink, fontSize: 20, fontWeight: '600' },
   consent: { minHeight: 48, justifyContent: 'center' },
-  input: { borderWidth: 1, borderColor: '#889b8f', backgroundColor: '#ffffff', borderRadius: 12, padding: 12, fontSize: 16 },
+  input: { borderWidth: 1, borderColor: palette.fieldBorder, backgroundColor: palette.surface, borderRadius: 14, padding: 12, fontSize: 16 },
   background: { minHeight: 90, textAlignVertical: 'top' },
 });

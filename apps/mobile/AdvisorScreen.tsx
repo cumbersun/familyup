@@ -1,5 +1,6 @@
+import { Button, Text, TextInput, Landscape, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, BackHandler, Button, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
 import {
   createConversation, listConversations, listMessages, requestReply, saveMessage,
   type Conversation, type Message,
@@ -194,15 +195,18 @@ export function AdvisorScreen({
   if (!active) {
     return (
       <View style={styles.screen}>
-        <View style={styles.controls}>
-          <Text accessibilityRole="header" style={styles.title}>顾问</Text>
-          <Button title="新咨询" disabled={busy || loading} onPress={start} />
-          {!guidanceAllowed && <Text>个性化指导适用于 3–6 岁儿童。</Text>}
-          {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
-          {error ? <Button title="重新读取" disabled={busy} onPress={refresh} /> : null}
-        </View>
         <FlatList
           contentContainerStyle={styles.list}
+          ListHeaderComponent={
+            <View style={styles.homeHeader}>
+              <Text accessibilityRole="header" style={styles.title}>顾问</Text>
+              <Landscape />
+              <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
+              {!guidanceAllowed && <Text>个性化指导适用于 3–6 岁儿童。</Text>}
+              {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
+              {error ? <Button title="重新读取" disabled={busy} onPress={refresh} /> : null}
+            </View>
+          }
           data={conversations}
           keyExtractor={item => item.id}
           ListEmptyComponent={loading || error ? null : <Text>暂无咨询记录</Text>}
@@ -220,7 +224,7 @@ export function AdvisorScreen({
       <View style={styles.controls}>
         <Button title="返回顾问" disabled={busy} onPress={() => openConversation(null)} />
         <Text accessibilityRole="header" style={styles.title}>{active.title}</Text>
-        <Button title="删除咨询" color="#a33" disabled={busy} onPress={() => {
+        <Button title="删除咨询" variant="danger" disabled={busy} onPress={() => {
           const targetId = active.id;
           Alert.alert('删除咨询', '删除后该咨询及关联回复将被失效和清理，确认删除吗？', [
             { text: '取消', style: 'cancel' },
@@ -293,7 +297,7 @@ export function AdvisorScreen({
         ) : null}
         <TextInput accessibilityLabel={feedbackFor ? '实践反馈' : '养育问题'} value={draft} onChangeText={setDraft} maxLength={16000}
           editable={!busy} multiline style={styles.input} placeholder={feedbackFor ? '记录实际尝试及孩子的反应' : '输入养育问题'} />
-        <Button title={feedbackFor ? '发送反馈' : '发送'} disabled={busy || loading || !draft.trim()} onPress={send} />
+        <Button variant="primary" title={feedbackFor ? '发送反馈' : '发送'} disabled={busy || loading || !draft.trim()} onPress={send} />
       </View>
     </KeyboardAvoidingView>
   );
@@ -301,10 +305,11 @@ export function AdvisorScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  controls: { paddingHorizontal: 24, paddingVertical: 12, gap: 8 },
-  list: { paddingHorizontal: 24, paddingVertical: 8, gap: 12 },
-  title: { color: '#18332a', fontSize: 24, fontWeight: '700' },
-  role: { color: '#18332a', fontWeight: '700' },
-  turn: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: '#ffffff' },
-  input: { minHeight: 48, maxHeight: 120, padding: 12, backgroundColor: '#ffffff', borderColor: '#889b8f', borderWidth: 1, borderRadius: 12 },
+  controls: { paddingHorizontal: 20, paddingVertical: 12, gap: 8 },
+  homeHeader: { gap: 12, paddingVertical: 8 },
+  list: { paddingHorizontal: 20, paddingVertical: 8, gap: 12 },
+  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  role: { color: palette.ink, fontWeight: '700' },
+  turn: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: palette.surface },
+  input: { minHeight: 48, maxHeight: 120, padding: 12, backgroundColor: palette.surface, borderColor: palette.fieldBorder, borderWidth: 1, borderRadius: 14 },
 });

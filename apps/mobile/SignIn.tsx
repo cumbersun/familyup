@@ -1,5 +1,6 @@
+import { Button, Text, TextInput, Landscape, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { Button, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AuthError, login, register, type Session } from './auth';
 
@@ -55,6 +56,7 @@ export function SignIn({ onLogin, message }: { onLogin: (session: Session) => vo
     <SafeAreaView style={styles.screen}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.screen}>
         <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+          {!signup && <Landscape />}
           <Text accessibilityRole="header" style={styles.title}>{signup ? '创建账号' : '登录 FamilyUp'}</Text>
           <Text>账号</Text>
           <TextInput accessibilityLabel="账号" autoCapitalize="none" autoCorrect={false}
@@ -65,7 +67,7 @@ export function SignIn({ onLogin, message }: { onLogin: (session: Session) => vo
             autoComplete={signup ? 'new-password' : 'current-password'} maxLength={512}
             editable={!busy} value={password} onChangeText={setPassword} style={styles.input} />
           {feedback ? <Text accessibilityLiveRegion="polite">{feedback}</Text> : null}
-          <Button title={signup ? '创建账号' : '登录'} onPress={() => void submit()} disabled={busy} />
+          <Button variant="primary" title={signup ? '创建账号' : '登录'} onPress={() => void submit()} disabled={busy} />
           <Button title={signup ? '返回登录' : '注册账号'} disabled={busy} onPress={() => {
             setSignup(!signup);
             setPassword('');
@@ -78,8 +80,8 @@ export function SignIn({ onLogin, message }: { onLogin: (session: Session) => vo
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f5f7f2' },
+  screen: { flex: 1, backgroundColor: palette.canvas },
   form: { padding: 24, gap: 12 },
-  title: { color: '#18332a', fontSize: 28, fontWeight: '700' },
-  input: { borderWidth: 1, borderColor: '#889b8f', backgroundColor: 'white', borderRadius: 12, padding: 12, fontSize: 16 },
+  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  input: { borderWidth: 1, borderColor: palette.fieldBorder, backgroundColor: palette.surface, borderRadius: 14, padding: 12, fontSize: 16 },
 });

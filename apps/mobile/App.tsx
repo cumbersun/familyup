@@ -1,15 +1,6 @@
+import { Button, Text, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import {
-  Alert,
-  AppState,
-  BackHandler,
-  Button,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Alert, AppState, BackHandler, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { checkHealth } from './health';
 import { AuthError, logout, requestProfile, type ProfileState, type Session } from './auth';
@@ -284,7 +275,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                       },
                     ]);
                   }} />
-                  <Button title="删除账号" color="#a33" disabled={governanceBusy} onPress={() => {
+                  <Button title="删除账号" variant="danger" disabled={governanceBusy} onPress={() => {
                     Alert.alert('删除账号', '删除后将立即登出并排入数据清理队列，不可恢复，确认删除账号吗？', [
                       { text: '取消', style: 'cancel' },
                       {
@@ -342,19 +333,19 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f5f7f2' },
+  screen: { flex: 1, backgroundColor: palette.canvas },
   content: { flex: 1 },
   page: { padding: 24, gap: 20 },
-  title: { color: '#18332a', fontSize: 32, fontWeight: '700' },
-  heading: { color: '#18332a', fontSize: 18, fontWeight: '600' },
-  card: { padding: 20, gap: 12, borderRadius: 16, backgroundColor: '#ffffff' },
+  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  heading: { color: palette.ink, fontSize: 18, fontWeight: '600' },
+  card: { padding: 20, gap: 12, borderRadius: 16, backgroundColor: palette.surface },
   tabBar: {
     flexDirection: 'row',
     gap: 8,
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#bac8bf',
+    borderTopColor: palette.divider,
   },
   tab: {
     flex: 1,
@@ -362,9 +353,9 @@ const styles = StyleSheet.create({
     padding: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 12,
+    borderRadius: 14,
   },
-  selectedTab: { backgroundColor: '#dcebe1' },
-  tabLabel: { color: '#43574d', fontSize: 16 },
-  selectedLabel: { color: '#18332a', fontWeight: '700' },
+  selectedTab: { backgroundColor: palette.sage },
+  tabLabel: { color: palette.muted, fontSize: 16 },
+  selectedLabel: { color: palette.ink, fontWeight: '700' },
 });
