@@ -1,0 +1,1 @@
+{"scripts":{"build":"esbuild main.tsx --bundle --minify --outfile=dist/app.js && cp hills.webp style.css index.html dist/"},"dependencies":{"react":"18.3.1","react-dom":"18.3.1","esbuild":"0.25.9","lucide-react":"0.468.0"}}
