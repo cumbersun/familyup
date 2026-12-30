@@ -202,7 +202,7 @@ export function AdvisorScreen({
               <Text accessibilityRole="header" style={styles.title}>顾问</Text>
               <Landscape />
               <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
-              {!guidanceAllowed && <Text>个性化指导适用于 3–6 岁儿童。</Text>}
+              {!guidanceAllowed && <Text>当前年龄资料适用低风险通用指导。可在「我的」更新年龄。</Text>}
               {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
               {error ? <Button title="重新读取" disabled={busy} onPress={refresh} /> : null}
             </View>

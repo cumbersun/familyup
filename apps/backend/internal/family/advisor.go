@@ -343,8 +343,8 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 					}
 				}
 			}
-			if eligible && result.State == "completed" && result.Code == "" && needsScienceSearch(record.Text) {
-				outcome := retrieveScience(ctx, library, profile.Profile.AgeYears, record.Text, provider)
+			if age, precise := profile.Profile.exactGuidanceAge(); precise && result.State == "completed" && result.Code == "" && needsScienceSearch(record.Text) {
+				outcome := retrieveScience(ctx, library, age, record.Text, provider)
 				result.KnowledgeVersion = outcome.KnowledgeVersion
 				if outcome.Verified {
 					result.ScienceCitations = outcome.Citations
@@ -356,12 +356,13 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 			}
 			if !eligible && result.Code == "" {
 				result.Code = "age_scope"
+				result.Reply = prototypeReply
 			}
 		}
 		result.Epoch = epoch
 		result.Notice = safetyNotice(result.Code)
 		if result.Code == "age_scope" {
-			result.Notice = "原文已保存。个性化指导适用于 3–6 岁儿童。"
+			result.Notice = "根据当前年龄资料，本次仅提供低风险通用指导。可在「我的」更新年龄。"
 		}
 		encoded, err := json.Marshal(result)
 		if err == nil {

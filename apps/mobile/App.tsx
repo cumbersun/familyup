@@ -321,7 +321,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 </View>
                 <View style={styles.card}>
                   <Text accessibilityRole="header" style={styles.heading}>主要儿童资料</Text>
-                  <Text>{profileState.profile?.ageYears} 岁</Text>
+                  {profileState.profile && (
+                    <Text>{profileState.profile.ageKind === 'estimated_years'
+                      ? '估计 ' + profileState.profile.ageYears + ' 岁'
+                      : profileState.profile.ageMaxYears !== undefined && profileState.profile.ageMaxYears !== profileState.profile.ageYears
+                        ? profileState.profile.ageYears + '–' + profileState.profile.ageMaxYears + ' 岁'
+                        : profileState.profile.ageYears + ' 岁'}</Text>
+                  )}
                   {profileState.profile?.background ? <Text>{profileState.profile.background}</Text> : null}
                   <Button title="编辑资料" onPress={() => setEditing(true)} />
                 </View>

@@ -182,18 +182,16 @@ func AnalyzeDiary(ctx context.Context, db *sql.DB, claim Claim, simulated bool) 
 func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, simulated bool, library *knowledge.Library) error {
 	var record sourceRecord
 	var epoch int64
-	var ageYears sql.NullInt64
+	var userID string
 	err := db.QueryRowContext(ctx, `
-		SELECT a.source_id, a.source_revision, a.epoch, r.body,
-		       p.age_years + extract(year FROM age((now() AT TIME ZONE f.timezone)::date, p.age_as_of))::integer
+		SELECT a.source_id, a.source_revision, a.epoch, r.body, f.owner_id
 		FROM familyup.diary_analyses a
 		JOIN familyup.families f ON f.id = a.family_id AND f.status = 'active' AND f.invalidation_epoch = a.epoch
-		LEFT JOIN familyup.profiles p ON p.family_id = f.id
 		JOIN familyup.sources s ON s.family_id = a.family_id AND s.id = a.source_id
 		    AND s.status = 'active' AND s.kind = 'diary' AND s.current_revision = a.source_revision
 		JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
 		WHERE a.family_id = $1 AND a.job_id = $2
-	`, claim.FamilyID, claim.ID).Scan(&record.ID, &record.Revision, &epoch, &record.Text, &ageYears)
+	`, claim.FamilyID, claim.ID).Scan(&record.ID, &record.Revision, &epoch, &record.Text, &userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrStaleSource
 	}
@@ -207,8 +205,12 @@ func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, sim
 		result.State, result.Notice, result.Simulated = safety.State, safetyNotice(safety.Code), true
 		if safety.Code == "" {
 			result.Observation = diaryObservation
-			if needsScienceSearch(record.Text) && ageYears.Valid {
-				outcome := retrieveScience(ctx, library, int(ageYears.Int64), record.Text, nil)
+			state, err := readProfile(ctx, db, userID)
+			if err != nil {
+				return err
+			}
+			if age, precise := state.Profile.exactGuidanceAge(); precise && needsScienceSearch(record.Text) {
+				outcome := retrieveScience(ctx, library, age, record.Text, nil)
 				result.KnowledgeVersion = outcome.KnowledgeVersion
 				if outcome.Verified {
 					result.ScienceCitations = outcome.Citations

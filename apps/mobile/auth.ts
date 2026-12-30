@@ -57,7 +57,15 @@ export async function logout(token: string, signal: AbortSignal) {
   await request('/auth/logout', 'POST', signal, undefined, token);
 }
 
+export type AgeKind = 'completed_years' | 'estimated_years' | 'birth_month';
+
 export type FamilyProfile = {
+  ageKind?: AgeKind;
+  ageAsOf?: string;
+  reportedAgeYears?: number;
+  birthMonth?: string;
+  ageMinYears?: number;
+  ageMaxYears?: number;
   ageYears: number;
   background: string;
   personalizedGuidanceAllowed: boolean;
@@ -70,7 +78,7 @@ export type ProfileState = {
   profile: FamilyProfile | null;
 };
 
-export type ProfileInput = { ageYears?: number; background: string; consentVersion?: string };
+export type ProfileInput = { ageKind?: AgeKind; ageYears?: number; birthMonth?: string; background: string; consentVersion?: string };
 
 export async function requestProfile(token: string, signal: AbortSignal, input?: ProfileInput): Promise<ProfileState> {
   const response = await request('/family/profile', input ? 'PUT' : 'GET', signal, input, token);

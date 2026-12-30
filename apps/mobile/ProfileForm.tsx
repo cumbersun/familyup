@@ -1,7 +1,13 @@
 import { Button, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet } from 'react-native';
-import { AuthError, requestProfile, type ProfileState } from './auth';
+import { AuthError, requestProfile, type AgeKind, type ProfileState } from './auth';
+
+const ageChoices: { kind: AgeKind; label: string }[] = [
+  { kind: 'completed_years', label: '已满周岁' },
+  { kind: 'estimated_years', label: '估计年龄' },
+  { kind: 'birth_month', label: '出生年月' },
+];
 
 type Props = {
   token: string;
@@ -18,7 +24,12 @@ type Props = {
 export function ProfileForm({
   token, state, onSaved, onExpired, onPolicyChanged, onExit, exitLabel, exitDisabled, exitFailed,
 }: Props) {
-  const [age, setAge] = useState(state.profile ? String(state.profile.ageYears) : '');
+  const initialKind = state.profile?.ageKind ?? 'completed_years';
+  const initialAge = state.profile ? String(state.profile.reportedAgeYears ?? state.profile.ageYears) : '';
+  const initialMonth = state.profile?.birthMonth ?? '';
+  const [ageKind, setAgeKind] = useState<AgeKind>(initialKind);
+  const [age, setAge] = useState(initialAge);
+  const [birthMonth, setBirthMonth] = useState(initialMonth);
   const [background, setBackground] = useState(state.profile?.background ?? '');
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -43,8 +54,14 @@ export function ProfileForm({
       setError('请先阅读并确认资料授权。');
       return;
     }
-    const ageChanged = firstProfile || age !== String(state.profile?.ageYears);
-    if (ageChanged && (!/^\d{1,2}$/.test(age) || Number(age) > 17)) {
+    const useBirthMonth = ageKind === 'birth_month';
+    const ageChanged = firstProfile || ageKind !== initialKind ||
+      (useBirthMonth ? birthMonth !== initialMonth : age !== initialAge);
+    if (ageChanged && useBirthMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(birthMonth)) {
+      setError('请输入有效出生年月，格式为 YYYY-MM。');
+      return;
+    }
+    if (ageChanged && !useBirthMonth && (!/^\d{1,2}$/.test(age) || Number(age) > 17)) {
       setError('请输入 0–17 岁的整数年龄。');
       return;
     }
@@ -60,7 +77,9 @@ export function ProfileForm({
     }, 8000);
     try {
       const updated = await requestProfile(token, controller.signal, {
-        ageYears: ageChanged ? Number(age) : undefined,
+        ageKind: ageChanged ? ageKind : undefined,
+        ageYears: ageChanged && !useBirthMonth ? Number(age) : undefined,
+        birthMonth: ageChanged && useBirthMonth ? birthMonth : undefined,
         background,
         consentVersion: needsConsent ? state.policyVersion : undefined,
       });
@@ -103,9 +122,20 @@ export function ProfileForm({
             </Pressable>
           </>
         )}
-        <Text>儿童年龄（周岁）</Text>
-        <TextInput accessibilityLabel="儿童年龄" inputMode="numeric" maxLength={3}
-          style={styles.input} value={age} editable={!busy} onChangeText={setAge} />
+        <Text accessibilityRole="header" style={styles.heading}>儿童年龄填写方式</Text>
+        {ageChoices.map(choice => (
+          <Pressable key={choice.kind} accessibilityRole="radio"
+            accessibilityState={{ checked: ageKind === choice.kind, disabled: busy }}
+            disabled={busy} onPress={() => setAgeKind(choice.kind)} style={styles.consent}>
+            <Text>{ageKind === choice.kind ? '◉' : '○'} {choice.label}</Text>
+          </Pressable>
+        ))}
+        {ageKind === 'birth_month'
+          ? <TextInput accessibilityLabel="出生年月" placeholder="YYYY-MM" maxLength={7}
+              style={styles.input} value={birthMonth} editable={!busy} onChangeText={setBirthMonth} />
+          : <TextInput accessibilityLabel="儿童年龄" inputMode="numeric" maxLength={2}
+              style={styles.input} value={age} editable={!busy} onChangeText={setAge} />}
+        {ageKind === 'estimated_years' && <Text>估计年龄可用于记录。顾问提供低风险通用指导及安全响应。</Text>}
         <Text>家庭背景（选填）</Text>
         <TextInput accessibilityLabel="家庭背景" multiline maxLength={1000} style={[styles.input, styles.background]}
           value={background} editable={!busy} onChangeText={setBackground} />

@@ -19,6 +19,12 @@ import (
 const policyVersion = "sp001-profile-v1"
 
 type profile struct {
+	AgeKind                     string `json:"ageKind"`
+	AgeAsOf                     string `json:"ageAsOf"`
+	ReportedAgeYears            int    `json:"reportedAgeYears"`
+	BirthMonth                  string `json:"birthMonth,omitempty"`
+	AgeMinYears                 *int   `json:"ageMinYears,omitempty"`
+	AgeMaxYears                 *int   `json:"ageMaxYears,omitempty"`
 	AgeYears                    int    `json:"ageYears"`
 	Background                  string `json:"background"`
 	PersonalizedGuidanceAllowed bool   `json:"personalizedGuidanceAllowed"`
@@ -31,7 +37,15 @@ type profileState struct {
 	Profile          *profile   `json:"profile"`
 }
 
+const (
+	completedYears = "completed_years"
+	estimatedYears = "estimated_years"
+	birthMonth     = "birth_month"
+)
+
 type profileInput struct {
+	AgeKind        string `json:"ageKind"`
+	BirthMonth     string `json:"birthMonth"`
 	ConsentVersion string `json:"consentVersion"`
 	AgeYears       *int   `json:"ageYears"`
 	Background     string `json:"background"`
@@ -58,18 +72,19 @@ func profileRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 
 func readProfile(ctx context.Context, db jobStore, userID string) (profileState, error) {
 	state := profileState{PolicyVersion: policyVersion}
-	var years sql.NullInt64
 	var grantedAt sql.NullTime
-	var background sql.NullString
+	var asOf, birth sql.NullTime
+	var today time.Time
+	var years sql.NullInt64
+	var kind, background sql.NullString
 	err := db.QueryRowContext(ctx, `
-		SELECT c.id IS NOT NULL, c.granted_at,
-		       p.age_years + extract(year FROM age((now() AT TIME ZONE f.timezone)::date, p.age_as_of))::integer,
-		       p.background
+		SELECT c.id IS NOT NULL, c.granted_at, p.age_years, p.age_as_of, p.age_kind, p.birth_month,
+		       p.background, (now() AT TIME ZONE f.timezone)::date
 		FROM familyup.families f
 		LEFT JOIN familyup.consents c ON c.family_id = f.id AND c.policy_version = $2 AND c.revoked_at IS NULL
 		LEFT JOIN familyup.profiles p ON p.family_id = f.id AND c.id IS NOT NULL
 		WHERE f.owner_id = $1 AND f.status = 'active'
-	`, userID, policyVersion).Scan(&state.ConsentGranted, &grantedAt, &years, &background)
+	`, userID, policyVersion).Scan(&state.ConsentGranted, &grantedAt, &years, &asOf, &kind, &birth, &background, &today)
 	if err != nil {
 		return state, err
 	}
@@ -78,10 +93,57 @@ func readProfile(ctx context.Context, db jobStore, userID string) (profileState,
 		state.ConsentGrantedAt = &granted
 	}
 	if years.Valid {
-		value := int(years.Int64)
-		state.Profile = &profile{AgeYears: value, Background: background.String, PersonalizedGuidanceAllowed: value >= 3 && value <= 6}
+		value := ageProfile(kind.String, int(years.Int64), asOf.Time, birth.Time, today)
+		value.Background = background.String
+		state.Profile = &value
 	}
 	return state, nil
+}
+
+func ageProfile(kind string, years int, asOf, birth, today time.Time) profile {
+	value := profile{AgeKind: kind, AgeAsOf: asOf.Format(time.DateOnly), ReportedAgeYears: years, AgeYears: years}
+	if kind == estimatedYears {
+		return value
+	}
+
+	// An N-year-old on the reference date has had the Nth birthday but
+	// not the next. Use calendar dates so month and leap-day edges survive.
+	latest := asOf.AddDate(-years, 0, 0)
+	if latest.Month() != asOf.Month() {
+		latest = latest.AddDate(0, 0, -1)
+	}
+	cutoff := asOf.AddDate(-years-1, 0, 0)
+	if cutoff.Month() != asOf.Month() {
+		cutoff = cutoff.AddDate(0, 0, -1)
+	}
+	earliest := cutoff.AddDate(0, 0, 1)
+	if kind == birthMonth {
+		value.BirthMonth = birth.Format("2006-01")
+		earliest, latest = birth, birth.AddDate(0, 1, -1)
+		if today.Before(latest) {
+			latest = today
+		}
+	}
+	minYears, maxYears := fullYears(latest, today), fullYears(earliest, today)
+	value.AgeMinYears, value.AgeMaxYears = &minYears, &maxYears
+	value.AgeYears = minYears
+	value.PersonalizedGuidanceAllowed = minYears >= 3 && maxYears < 7
+	return value
+}
+
+func fullYears(birth, today time.Time) int {
+	years := today.Year() - birth.Year()
+	if today.Before(birth.AddDate(years, 0, 0)) {
+		years--
+	}
+	return max(years, 0)
+}
+
+func (p *profile) exactGuidanceAge() (int, bool) {
+	if p != nil && p.PersonalizedGuidanceAllowed && p.AgeMinYears != nil && p.AgeMaxYears != nil && *p.AgeMinYears == *p.AgeMaxYears {
+		return *p.AgeMinYears, true
+	}
+	return 0, false
 }
 
 func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID string) {
@@ -92,6 +154,33 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 		(input.AgeYears != nil && (*input.AgeYears < 0 || *input.AgeYears > 17)) ||
 		utf8.RuneCountInString(input.Background) > 1000 || strings.ContainsRune(input.Background, 0) {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	explicitKind := input.AgeKind != ""
+	if input.AgeKind == "" && input.AgeYears != nil {
+		input.AgeKind = completedYears
+	}
+	var birth any
+	switch input.AgeKind {
+	case "":
+		if input.BirthMonth != "" {
+			profileError(w, r, http.StatusBadRequest, "invalid_age_basis")
+			return
+		}
+	case completedYears, estimatedYears:
+		if input.AgeYears == nil || input.BirthMonth != "" {
+			profileError(w, r, http.StatusBadRequest, "invalid_age_basis")
+			return
+		}
+	case birthMonth:
+		month, err := time.Parse("2006-01", input.BirthMonth)
+		if err != nil || month.Year() < 1 || input.AgeYears != nil {
+			profileError(w, r, http.StatusBadRequest, "invalid_age_basis")
+			return
+		}
+		birth = month
+	default:
+		profileError(w, r, http.StatusBadRequest, "invalid_age_basis")
 		return
 	}
 	if input.ConsentVersion != "" && input.ConsentVersion != policyVersion {
@@ -107,8 +196,9 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 	defer tx.Rollback()
 
 	var familyID string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM familyup.families
-		WHERE owner_id = $1 AND status = 'active' FOR UPDATE`, userID).Scan(&familyID)
+	var today time.Time
+	err = tx.QueryRowContext(ctx, `SELECT id, (now() AT TIME ZONE timezone)::date FROM familyup.families
+		WHERE owner_id = $1 AND status = 'active' FOR UPDATE`, userID).Scan(&familyID, &today)
 	if errors.Is(err, sql.ErrNoRows) {
 		profileError(w, r, http.StatusNotFound, "family_not_found")
 		return
@@ -126,7 +216,7 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 		profileError(w, r, http.StatusForbidden, "consent_required")
 		return
 	}
-	if current.Profile == nil && input.AgeYears == nil {
+	if current.Profile == nil && input.AgeKind == "" {
 		profileError(w, r, http.StatusBadRequest, "age_required")
 		return
 	}
@@ -139,20 +229,32 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 		}
 	}
 
-	if current.Profile != nil && input.AgeYears != nil && *input.AgeYears == current.Profile.AgeYears {
-		input.AgeYears = nil
+	if current.Profile != nil && !explicitKind && input.AgeYears != nil && *input.AgeYears == current.Profile.AgeYears {
+		input.AgeKind = ""
 	}
-	if input.AgeYears == nil {
+	reported := 0
+	if input.AgeYears != nil {
+		reported = *input.AgeYears
+	}
+	if month, ok := birth.(time.Time); ok {
+		reported = fullYears(month, today)
+		if month.After(today) || reported > 17 {
+			profileError(w, r, http.StatusBadRequest, "invalid_age_basis")
+			return
+		}
+	}
+	if input.AgeKind == "" {
 		_, err = tx.ExecContext(ctx, `UPDATE familyup.profiles SET background = $2, revision = revision + 1
 			WHERE family_id = $1 AND background IS DISTINCT FROM $2`, familyID, input.Background)
 	} else {
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO familyup.profiles (family_id, age_years, age_as_of, background)
-			SELECT id, $2, (now() AT TIME ZONE timezone)::date, $3 FROM familyup.families WHERE id = $1
+			INSERT INTO familyup.profiles (family_id, age_years, age_as_of, background, age_kind, birth_month)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (family_id) DO UPDATE SET age_years = EXCLUDED.age_years,
 				age_as_of = EXCLUDED.age_as_of, background = EXCLUDED.background,
+				age_kind = EXCLUDED.age_kind, birth_month = EXCLUDED.birth_month,
 				revision = familyup.profiles.revision + 1
-		`, familyID, *input.AgeYears, input.Background)
+		`, familyID, reported, today, input.Background, input.AgeKind, birth)
 	}
 	if err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
