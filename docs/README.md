@@ -4,6 +4,7 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
+| [模块化 PRD 与技术实现总览](modules/README.md) | 按模块拆分的 PRD 摘要、技术架构总模块（00）与当前代码实现（01–07），采用总结 + 渐进式披露结构 | 现行基线 |
 | [`PRODUCT-DISCOVERY.md`](PRODUCT-DISCOVERY.md) | 原始需求、方案演进、产品决策与未验证假设 | 基线 |
 | [`PRD.md`](PRD.md) | 产品定位、MVP 范围、功能需求、业务规则与验收标准 | 草案 |
 | [`RFC.md`](RFC.md) | 技术决策、架构边界、数据模型、AI 工作流与实施顺序 | 草案 |
@@ -23,9 +24,10 @@
 
 ## 阅读顺序
 
-1. 先读 [`PRODUCT-DISCOVERY.md`](PRODUCT-DISCOVERY.md) 了解产品决策来源。
-2. 再读 [`PRD.md`](PRD.md) 和 [`SCIENCE.md`](SCIENCE.md) 确认产品与科学边界。
-3. 实施前阅读 [`RFC.md`](RFC.md) 与 [`VALIDATION.md`](VALIDATION.md)。
-4. 引用科学结论时回到 [`EVIDENCE.md`](EVIDENCE.md) 核对证据与限制。
+1. 快速了解全貌：先读 [模块化总览](modules/README.md) 与 [00 · 技术架构总模块](modules/00-tech-architecture.md)，再按需进入具体业务模块（01–07）。
+2. 追溯产品决策来源：阅读 [`PRODUCT-DISCOVERY.md`](PRODUCT-DISCOVERY.md)。
+3. 核对完整契约与科学边界：阅读 [`PRD.md`](PRD.md) 与 [`SCIENCE.md`](SCIENCE.md)。
+4. 实施与验收前：阅读 [`RFC.md`](RFC.md) 与 [`VALIDATION.md`](VALIDATION.md)。
+5. 引用科学结论时：回到 [`EVIDENCE.md`](EVIDENCE.md) 核对证据与限制。
 
 > 文档均处于设计或草案阶段，不表示产品已经实现，也不表示已通过科学、安全或合规评审。
