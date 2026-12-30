@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Alert, Image, Modal, Platform, Pressable, StyleSheet, Text as NativeText, TextInput as NativeInput, View,
-  type ButtonProps, type TextProps, type TextInputProps,
+  AccessibilityInfo, Alert, Animated, Easing, Image, Modal, Platform, Pressable, StyleSheet,
+  Text as NativeText, TextInput as NativeInput, View,
+  type ButtonProps, type StyleProp, type TextProps, type TextInputProps, type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -12,6 +13,9 @@ export const palette = {
   primary: '#37674F',
   sage: '#E6EFE4',
   clay: '#945132',
+  clayWash: '#F8EAD9',
+  skyWash: '#E5EEF1',
+  skyInk: '#446879',
   divider: '#E7E7DE',
   borderLight: '#EAEAE1',
   fieldBorder: '#889B8F',
@@ -23,6 +27,119 @@ export const palette = {
 };
 
 export const titleFont = Platform.select({ ios: 'Songti SC', android: 'serif' });
+
+export const typography = StyleSheet.create({
+  pageTitle: {
+    color: palette.ink,
+    fontSize: 28,
+    lineHeight: 40,
+    fontWeight: '600',
+    fontFamily: titleFont,
+  },
+  heroTitle: {
+    color: palette.ink,
+    fontSize: 28,
+    lineHeight: 42,
+    fontWeight: '600',
+    fontFamily: titleFont,
+  },
+  sectionTitle: {
+    color: palette.ink,
+    fontSize: 19,
+    lineHeight: 28,
+    fontWeight: '600',
+  },
+  meta: {
+    color: palette.muted,
+    fontSize: 13,
+    lineHeight: 20,
+  },
+});
+
+export function PageHeader({
+  title,
+  leading,
+  trailing,
+}: {
+  title: string;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+}) {
+  return (
+    <View style={styles.pageHeader}>
+      <View style={styles.pageHeaderLeft}>
+        {leading}
+        <Text accessibilityRole="header" numberOfLines={1} style={typography.pageTitle}>
+          {title}
+        </Text>
+      </View>
+      {trailing ? <View style={styles.pageHeaderRight}>{trailing}</View> : null}
+    </View>
+  );
+}
+
+export function TabFadeView({
+  activeKey,
+  style,
+  children,
+}: {
+  activeKey: string;
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [opacity] = useState(() => new Animated.Value(1));
+  const [translateY] = useState(() => new Animated.Value(0));
+  const lastKey = useRef(activeKey);
+
+  useEffect(() => {
+    let mounted = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then(enabled => {
+        if (mounted) setReduceMotion(enabled);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (lastKey.current === activeKey) return;
+    lastKey.current = activeKey;
+    if (reduceMotion) {
+      opacity.setValue(1);
+      translateY.setValue(0);
+      return;
+    }
+    opacity.setValue(0.65);
+    translateY.setValue(6);
+    const animation = Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    animation.start();
+    return () => animation.stop();
+  }, [activeKey, opacity, reduceMotion, translateY]);
+
+  return (
+    <Animated.View style={[styles.tabFadeContainer, style, { opacity, transform: [{ translateY }] }]}>
+      {children}
+    </Animated.View>
+  );
+}
 
 export function Text({ style, ...props }: TextProps) {
   return <NativeText {...props} style={[styles.body, style]} />;
@@ -274,6 +391,29 @@ export function Landscape() {
 
 const styles = StyleSheet.create({
   body: { color: palette.ink, fontSize: 16, lineHeight: 26 },
+  pageHeader: {
+    minHeight: 60,
+    paddingHorizontal: 24,
+    paddingTop: 14,
+    paddingBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: palette.canvas,
+  },
+  pageHeaderLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
+  pageHeaderRight: {
+    flexShrink: 0,
+    alignItems: 'flex-end',
+  },
+  tabFadeContainer: { flex: 1 },
   button: {
     minHeight: 44, paddingHorizontal: 14, paddingVertical: 8, justifyContent: 'center',
     borderRadius: 14, backgroundColor: palette.sage, borderWidth: 1, borderColor: 'transparent',

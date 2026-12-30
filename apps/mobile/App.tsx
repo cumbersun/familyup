@@ -1,4 +1,5 @@
-import { Button, confirmDiscard, Text, palette, titleFont } from './appearance';
+import { Ionicons } from '@expo/vector-icons';
+import { Button, confirmDiscard, InlineAction, PageHeader, TabFadeView, Text, palette, typography } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, BackHandler, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -53,11 +54,13 @@ function HealthScreen() {
   }, [attempt]);
 
   return (
-    <View style={styles.card}>
-      <Text accessibilityRole="header" style={styles.heading}>服务连接</Text>
-      <Text accessibilityLiveRegion="polite">{statusText[status]}</Text>
-      <Button
-        title="重新检查"
+    <View style={styles.healthRow}>
+      <View style={styles.healthTextWrap}>
+        <Text accessibilityRole="header" style={styles.healthHeading}>服务连接</Text>
+        <Text accessibilityLiveRegion="polite" style={typography.meta}>{statusText[status]}</Text>
+      </View>
+      <InlineAction
+        label="重新检查"
         disabled={status === 'pending'}
         onPress={() => {
           setStatus('pending');
@@ -69,9 +72,9 @@ function HealthScreen() {
 }
 
 const tabs = [
-  { id: 'advisor', label: '顾问' },
-  { id: 'journal', label: '日记' },
-  { id: 'profile', label: '我的' },
+  { id: 'advisor', label: '顾问', icon: 'chatbubble-ellipses-outline', activeIcon: 'chatbubble-ellipses' },
+  { id: 'journal', label: '日记', icon: 'book-outline', activeIcon: 'book' },
+  { id: 'profile', label: '我的', icon: 'person-outline', activeIcon: 'person' },
 ] as const;
 
 type Tab = typeof tabs[number]['id'];
@@ -306,67 +309,132 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
       ) : (
         <>
-          {tab === 'advisor' && <AdvisorScreen invalidationEpoch={profileState?.invalidationEpoch} token={session.token} guidanceAllowed={guidanceAllowed}
-            initialConversation={linkedConversation} onDirtyChange={setAdvisorDirty}
-            onReturnToDiary={linkedConversation ? () => {
-              setLinkedConversation(undefined);
-              setTab('journal');
-            } : undefined} />}
-          {(tab === 'journal' || linkedConversation) && (
-            <View style={tab === 'journal' ? styles.content : styles.hidden}>
-              <DiaryScreen invalidationEpoch={profileState?.invalidationEpoch} token={session.token} suspended={tab !== 'journal'} onDirtyChange={setDiaryDirty}
-                onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
-                onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />
-            </View>
-          )}
-          {tab === 'profile' && (
-            <ScrollView key={tab} style={styles.content} contentContainerStyle={styles.page}>
-                <Text accessibilityRole="header" style={styles.title}>
-                  {tabs.find(item => item.id === tab)?.label}
-                </Text>
-                <View style={styles.card}>
-                  <Text accessibilityRole="header" style={styles.heading}>{session.username}</Text>
-                  {logoutState === 'failed' && <Text accessibilityLiveRegion="polite">退出失败，请检查网络后重试。</Text>}
-                  <Button title="退出登录" disabled={logoutState === 'busy'} onPress={() => void signOut()} />
+          <TabFadeView activeKey={tab}>
+            {tab === 'advisor' && <AdvisorScreen invalidationEpoch={profileState?.invalidationEpoch} token={session.token} guidanceAllowed={guidanceAllowed}
+              initialConversation={linkedConversation} onDirtyChange={setAdvisorDirty}
+              onReturnToDiary={linkedConversation ? () => {
+                setLinkedConversation(undefined);
+                setTab('journal');
+              } : undefined} />}
+            {(tab === 'journal' || linkedConversation) && (
+              <View style={tab === 'journal' ? styles.content : styles.hidden}>
+                <DiaryScreen invalidationEpoch={profileState?.invalidationEpoch} token={session.token} suspended={tab !== 'journal'} onDirtyChange={setDiaryDirty}
+                  onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
+                  onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />
+              </View>
+            )}
+            {tab === 'profile' && (() => {
+              const profile = profileState.profile;
+              const ageText = profile
+                ? (profile.ageKind === 'estimated_years'
+                  ? `估计 ${profile.ageYears} 岁`
+                  : profile.ageMaxYears !== undefined && profile.ageMaxYears !== profile.ageYears
+                    ? `${profile.ageYears}–${profile.ageMaxYears} 岁`
+                    : `${profile.ageYears} 岁`)
+                : '';
+              const displayName = profile?.parentName?.trim() || session.username;
+              const childSummary = [profile?.childNickname?.trim(), ageText].filter(Boolean).join(' · ');
+              return (
+                <View style={styles.content}>
+                  <PageHeader title="我的" />
+                  <ScrollView contentContainerStyle={styles.meContent}>
+                    <View style={styles.meHero}>
+                      <View style={[styles.meTile, styles.meTileSage]}>
+                        <Ionicons name="leaf-outline" size={22} color={palette.primary} />
+                      </View>
+                      <View style={styles.meHeroText}>
+                        <Text accessibilityRole="header" style={styles.meName}>{displayName}</Text>
+                        {childSummary ? <Text style={typography.meta}>{childSummary}</Text> : null}
+                      </View>
+                    </View>
+
+                    <View style={styles.meList}>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setEditing(true)}
+                        style={({ pressed }) => [styles.meRow, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileSage]}>
+                          <Ionicons name="person-outline" size={20} color={palette.primary} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>家庭资料</Text>
+                          {profile?.background ? (
+                            <Text numberOfLines={1} ellipsizeMode="tail" style={typography.meta}>{profile.background}</Text>
+                          ) : null}
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setShowCognition(true)}
+                        style={({ pressed }) => [styles.meRow, styles.meRowBorder, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileClay]}>
+                          <Ionicons name="heart-outline" size={20} color={palette.clay} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>家庭认知</Text>
+                          <Text style={typography.meta}>查看顾问的理解，随时纠正</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setShowGovernance(true)}
+                        style={({ pressed }) => [styles.meRow, styles.meRowBorder, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileSky]}>
+                          <Ionicons name="shield-checkmark-outline" size={20} color={palette.skyInk} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>隐私与数据管理</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.meFooter}>
+                      <HealthScreen />
+                      {logoutState === 'failed' ? (
+                        <Text accessibilityLiveRegion="polite" style={styles.logoutError}>退出失败，请检查网络后重试。</Text>
+                      ) : null}
+                      <Button title="退出登录" disabled={logoutState === 'busy'} onPress={() => void signOut()} />
+                    </View>
+                  </ScrollView>
                 </View>
-                <View style={styles.card}>
-                  <Text accessibilityRole="header" style={styles.heading}>主要儿童资料</Text>
-                  {profileState.profile && (
-                    <Text>{profileState.profile.ageKind === 'estimated_years'
-                      ? '估计 ' + profileState.profile.ageYears + ' 岁'
-                      : profileState.profile.ageMaxYears !== undefined && profileState.profile.ageMaxYears !== profileState.profile.ageYears
-                        ? profileState.profile.ageYears + '–' + profileState.profile.ageMaxYears + ' 岁'
-                        : profileState.profile.ageYears + ' 岁'}</Text>
-                  )}
-                  {profileState.profile?.background ? <Text>{profileState.profile.background}</Text> : null}
-                  <Button title="编辑资料" onPress={() => setEditing(true)} />
-                </View>
-                <View style={styles.card}>
-                  <Button title="家庭认知" onPress={() => setShowCognition(true)} />
-                </View>
-                <Button title="数据与隐私管理" onPress={() => setShowGovernance(true)} />
-                <HealthScreen />
-            </ScrollView>
-          )}
+              );
+            })()}
+          </TabFadeView>
           <View style={styles.tabBar}>
-            {tabs.map(item => (
-              <Pressable
-                key={item.id}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: tab === item.id }}
-                style={[styles.tab, tab === item.id && styles.selectedTab]}
-                onPress={() => {
-                  if (item.id === tab) return;
-                  const switchTab = () => { setLinkedConversation(undefined); setTab(item.id); };
-                  if (diaryDirty || advisorDirty) confirmDiscard(switchTab);
-                  else switchTab();
-                }}
-              >
-                <Text style={[styles.tabLabel, tab === item.id && styles.selectedLabel]}>
-                  {item.label}
-                </Text>
-              </Pressable>
-            ))}
+            {tabs.map(item => {
+              const selected = tab === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected }}
+                  style={({ pressed }) => [styles.tab, pressed && styles.rowPressed]}
+                  onPress={() => {
+                    if (item.id === tab) return;
+                    const switchTab = () => { setLinkedConversation(undefined); setTab(item.id); };
+                    if (diaryDirty || advisorDirty) confirmDiscard(switchTab);
+                    else switchTab();
+                  }}
+                >
+                  <Ionicons
+                    name={selected ? item.activeIcon : item.icon}
+                    size={22}
+                    color={selected ? palette.primary : palette.muted}
+                  />
+                  <Text style={[styles.tabLabel, selected && styles.selectedLabel]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         </>
       )}
@@ -391,26 +459,54 @@ const styles = StyleSheet.create({
   content: { flex: 1 },
   hidden: { display: 'none' },
   page: { padding: 24, gap: 20 },
-  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
-  heading: { color: palette.ink, fontSize: 18, fontWeight: '600' },
+  heading: { color: palette.ink, fontSize: 18, lineHeight: 26, fontWeight: '600' },
   card: { padding: 20, gap: 12, borderRadius: 16, backgroundColor: palette.surface },
+  meContent: { paddingHorizontal: 24, paddingTop: 6, paddingBottom: 32, gap: 20 },
+  meHero: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 8 },
+  meHeroText: { flex: 1, minWidth: 0, gap: 2 },
+  meName: { color: palette.ink, fontSize: 19, lineHeight: 28, fontWeight: '600' },
+  meList: { marginTop: 4 },
+  meRow: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 74, paddingVertical: 12 },
+  meRowBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.divider },
+  meRowBody: { flex: 1, minWidth: 0, gap: 2 },
+  meRowTitle: { color: palette.ink, fontSize: 16, lineHeight: 24, fontWeight: '500' },
+  meTile: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  meTileSage: { backgroundColor: palette.sage },
+  meTileClay: { backgroundColor: palette.clayWash },
+  meTileSky: { backgroundColor: palette.skyWash },
+  meFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+    paddingTop: 20,
+    gap: 14,
+  },
+  healthRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  healthTextWrap: { flex: 1, minWidth: 0, gap: 2 },
+  healthHeading: { color: palette.ink, fontSize: 15, lineHeight: 22, fontWeight: '500' },
+  logoutError: { color: palette.clay, fontSize: 14, lineHeight: 22 },
+  rowPressed: { opacity: 0.78 },
   tabBar: {
     flexDirection: 'row',
     gap: 8,
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingVertical: 6,
+    backgroundColor: palette.canvas,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.divider,
   },
   tab: {
     flex: 1,
-    minHeight: 48,
-    padding: 8,
+    minHeight: 50,
+    paddingVertical: 4,
+    gap: 3,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 14,
   },
-  selectedTab: { backgroundColor: palette.sage },
-  tabLabel: { color: palette.muted, fontSize: 16 },
-  selectedLabel: { color: palette.ink, fontWeight: '700' },
+  tabLabel: { color: palette.muted, fontSize: 12, lineHeight: 16 },
+  selectedLabel: { color: palette.primary, fontWeight: '600' },
 });

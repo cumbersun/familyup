@@ -1,7 +1,8 @@
+import { Ionicons } from '@expo/vector-icons';
 import { ScienceReferences } from './ScienceReferences';
-import { Button, confirmDiscard, DetailHeader, InlineAction, Text, TextInput, palette, titleFont } from './appearance';
+import { Button, confirmDiscard, DetailHeader, InlineAction, PageHeader, Text, TextInput, palette, titleFont, typography } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import type { Conversation } from './advisor';
 import { AuthError } from './auth';
 import {
@@ -452,20 +453,27 @@ export function DiaryScreen({
 
   return (
     <View style={styles.screen}>
-      <View style={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>日记</Text>
-        <Button variant="primary" title="新日记" disabled={busy} onPress={() => edit(null)} />
-        {loading ? <Text accessibilityLiveRegion="polite">正在读取日记…</Text> : null}
-        {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
-        {error ? <Button title="刷新列表" disabled={busy} onPress={() => {
-          setError('');
-          setLoading(true);
-          setReload(previous => previous + 1);
-        }} /> : null}
-      </View>
+      <PageHeader title="日记" />
+      {loading || error ? (
+        <View style={styles.listStatusBar}>
+          {loading ? <Text accessibilityLiveRegion="polite" style={typography.meta}>正在读取日记…</Text> : null}
+          {error ? <Text accessibilityLiveRegion="polite" style={typography.meta}>{error}</Text> : null}
+          {error ? (
+            <InlineAction
+              label="刷新列表"
+              disabled={busy}
+              onPress={() => {
+                setError('');
+                setLoading(true);
+                setReload(previous => previous + 1);
+              }}
+            />
+          ) : null}
+        </View>
+      ) : null}
       <FlatList
         ref={listRef}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={styles.diaryList}
         onContentSizeChange={() => {
           if (needsRestore.current) {
             needsRestore.current = false;
@@ -476,36 +484,74 @@ export function DiaryScreen({
         scrollEventThrottle={32}
         data={entries}
         keyExtractor={item => item.id}
-        ListEmptyComponent={loading || error ? null : <Text>暂无日记记录</Text>}
-        ListFooterComponent={hasMore ? <Button title="加载更早记录" disabled={busy || loading} onPress={() => void run(async signal => {
-          const result = await listDiary(token, signal, entries.at(-1)?.id);
-          if (!signal.aborted) {
-            setEntries(previous => [...previous, ...result]);
-            setHasMore(result.length === 30);
-          }
-        }, '加载更多失败，请重试。')} /> : null}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <View style={styles.entryPreview}>
-              <Text style={styles.entryDate}>{new Date(item.recordedAt ?? item.savedAt).toLocaleDateString('zh-CN')}</Text>
-              <Text style={styles.entryExcerpt} numberOfLines={2}>{item.title?.trim() || item.text}</Text>
-            </View>
-            <Button title="查看日记" disabled={busy} onPress={() => void run(async signal => {
-              const result = await readDiary(token, signal, item.id);
-              if (!signal.aborted) {
-                savedOffset.current = scrollOffset.current;
-                needsRestore.current = scrollOffset.current > 0;
-                setActive({ ...result, recordedAt: item.recordedAt });
-                setCheck(null);
-                setAnalysis(null);
-                setAnalysisLoadFailed(false);
-                analysisKey.current = undefined;
-                setPage('detail');
-              }
-            }, '读取详情失败，请重试。')} />
+        ListEmptyComponent={loading || error ? null : (
+          <View style={styles.emptyDiary}>
+            <Ionicons name="book-outline" size={28} color={palette.primary} />
+            <Text style={typography.meta}>暂无日记记录，点下方按钮记下今天的小事</Text>
           </View>
         )}
+        ListFooterComponent={hasMore ? (
+          <View style={styles.loadMoreWrap}>
+            <Button
+              title="加载更早记录"
+              disabled={busy || loading}
+              onPress={() => void run(async signal => {
+                const result = await listDiary(token, signal, entries.at(-1)?.id);
+                if (!signal.aborted) {
+                  setEntries(previous => [...previous, ...result]);
+                  setHasMore(result.length === 30);
+                }
+              }, '加载更多失败，请重试。')}
+            />
+          </View>
+        ) : null}
+        renderItem={({ item, index }) => {
+          const entryDate = new Date(item.recordedAt ?? item.savedAt);
+          const day = String(entryDate.getDate());
+          const month = `${entryDate.getMonth() + 1}月`;
+          const entryTitle = item.title?.trim();
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: busy }}
+              disabled={busy}
+              onPress={() => void run(async signal => {
+                const result = await readDiary(token, signal, item.id);
+                if (!signal.aborted) {
+                  savedOffset.current = scrollOffset.current;
+                  needsRestore.current = scrollOffset.current > 0;
+                  setActive({ ...result, recordedAt: item.recordedAt });
+                  setCheck(null);
+                  setAnalysis(null);
+                  setAnalysisLoadFailed(false);
+                  analysisKey.current = undefined;
+                  setPage('detail');
+                }
+              }, '读取详情失败，请重试。')}
+              style={({ pressed }) => [
+                styles.diaryRow,
+                index > 0 && styles.diaryRowBorder,
+                pressed && styles.rowPressed,
+                busy && styles.rowDisabled,
+              ]}
+            >
+              <View style={styles.calendarCol}>
+                <Text style={styles.calendarDay}>{day}</Text>
+                <Text style={styles.calendarMonth}>{month}</Text>
+              </View>
+              <View style={styles.diaryBody}>
+                {entryTitle ? (
+                  <Text numberOfLines={1} ellipsizeMode="tail" style={styles.diaryTitle}>{entryTitle}</Text>
+                ) : null}
+                <Text numberOfLines={2} ellipsizeMode="tail" style={styles.diaryExcerpt}>{item.text}</Text>
+              </View>
+            </Pressable>
+          );
+        }}
       />
+      <View style={styles.writeDock}>
+        <Button variant="primary" title="写日记" disabled={busy} onPress={() => edit(null)} />
+      </View>
     </View>
   );
 }
@@ -514,6 +560,53 @@ export function DiaryScreen({
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.canvas },
   content: { paddingHorizontal: 20, paddingVertical: 12, gap: 12 },
+  listStatusBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    paddingBottom: 6,
+    gap: 8,
+  },
+  diaryList: { paddingHorizontal: 24, paddingBottom: 16 },
+  emptyDiary: { alignItems: 'center', paddingVertical: 48, gap: 10 },
+  loadMoreWrap: { paddingVertical: 16 },
+  diaryRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 18,
+    paddingVertical: 20,
+  },
+  diaryRowBorder: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+  },
+  calendarCol: { width: 44, alignItems: 'center' },
+  calendarDay: {
+    color: palette.primary,
+    fontSize: 28,
+    lineHeight: 34,
+    fontFamily: titleFont,
+    fontVariant: ['tabular-nums'],
+  },
+  calendarMonth: { color: palette.muted, fontSize: 13, lineHeight: 20 },
+  diaryBody: { flex: 1, minWidth: 0, gap: 4 },
+  diaryTitle: {
+    color: palette.ink,
+    fontSize: 18,
+    lineHeight: 26,
+    fontWeight: '600',
+    fontFamily: titleFont,
+  },
+  diaryExcerpt: { color: palette.muted, fontSize: 15, lineHeight: 24 },
+  writeDock: {
+    paddingHorizontal: 24,
+    paddingTop: 10,
+    paddingBottom: 14,
+    backgroundColor: palette.canvas,
+  },
+  rowPressed: { opacity: 0.78 },
+  rowDisabled: { opacity: 0.55 },
   detailContent: { paddingHorizontal: 24, paddingTop: 8, paddingBottom: 32, gap: 12 },
   detailTitle: { color: palette.ink, fontSize: 26, lineHeight: 36, fontWeight: '600', fontFamily: titleFont },
   detailMeta: { color: palette.muted, fontSize: 13, lineHeight: 20 },
@@ -529,11 +622,7 @@ const styles = StyleSheet.create({
   inlineRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
   detailAction: { marginTop: 12 },
   section: { color: palette.ink, fontSize: 18, lineHeight: 26, fontWeight: '600' },
-  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  title: { color: palette.ink, fontSize: 28, lineHeight: 40, fontFamily: titleFont },
   input: { padding: 12, backgroundColor: palette.surface, borderColor: palette.fieldBorder, borderWidth: 1, borderRadius: 14 },
   body: { minHeight: 140 },
-  entryPreview: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'baseline' },
-  entryDate: { color: palette.muted, fontSize: 14, fontVariant: ['tabular-nums'] },
-  entryExcerpt: { flexGrow: 1, flexBasis: 120 },
-  card: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: palette.surface },
 });

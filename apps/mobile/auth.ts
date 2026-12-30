@@ -67,6 +67,9 @@ export type FamilyProfile = {
   ageMinYears?: number;
   ageMaxYears?: number;
   ageYears: number;
+  childNickname?: string;
+  parentName?: string;
+  parentRelation?: string;
   background: string;
   personalizedGuidanceAllowed: boolean;
 };
@@ -79,7 +82,16 @@ export type ProfileState = {
   profile: FamilyProfile | null;
 };
 
-export type ProfileInput = { ageKind?: AgeKind; ageYears?: number; birthMonth?: string; background: string; consentVersion?: string };
+export type ProfileInput = {
+  ageKind?: AgeKind;
+  ageYears?: number;
+  birthMonth?: string;
+  childNickname?: string;
+  parentName?: string;
+  parentRelation?: string;
+  background: string;
+  consentVersion?: string;
+};
 
 export async function requestProfile(token: string, signal: AbortSignal, input?: ProfileInput): Promise<ProfileState> {
   const response = await request('/family/profile', input ? 'PUT' : 'GET', signal, input, token);
@@ -88,6 +100,9 @@ export async function requestProfile(token: string, signal: AbortSignal, input?:
     (state.consentGrantedAt !== undefined && typeof state.consentGrantedAt !== 'string') ||
     (state.profile !== null && (!state.profile || !Number.isInteger(state.profile.ageYears) ||
       typeof state.profile.background !== 'string' ||
+      (state.profile.childNickname !== undefined && typeof state.profile.childNickname !== 'string') ||
+      (state.profile.parentName !== undefined && typeof state.profile.parentName !== 'string') ||
+      (state.profile.parentRelation !== undefined && typeof state.profile.parentRelation !== 'string') ||
       typeof state.profile.personalizedGuidanceAllowed !== 'boolean'))) {
     throw new AuthError(503);
   }

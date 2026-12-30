@@ -1,7 +1,8 @@
+import { Ionicons } from '@expo/vector-icons';
 import { ScienceReferences } from './ScienceReferences';
 import {
-  Button, confirmDiscard, DetailHeader, InlineAction, Landscape, MicIcon, palette,
-  SendArrowIcon, Text, TextInput, titleFont,
+  Button, confirmDiscard, DetailHeader, InlineAction, Landscape, MicIcon, PageHeader, palette,
+  SendArrowIcon, Text, TextInput, typography,
 } from './appearance';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
@@ -276,12 +277,21 @@ export function AdvisorScreen({
   const footer = (active ? hasMore : moreConversations) ? <Button title="加载更早记录" disabled={busy || loading} onPress={loadOlder} /> : null;
   const status = loading ? '正在读取…' : error;
 
+  const today = new Date();
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const todayLabel = `${today.getMonth() + 1}月${today.getDate()}日${weekdays[today.getDay()]}`;
+
   if (!active) {
     return (
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <PageHeader
+          title="顾问"
+          leading={<Ionicons name="leaf-outline" size={24} color={palette.primary} />}
+          trailing={<Text style={typography.meta}>{todayLabel}</Text>}
+        />
         <FlatList
           ref={listRef}
-          contentContainerStyle={styles.list}
+          contentContainerStyle={styles.homeList}
           onContentSizeChange={() => {
             if (needsRestore.current) {
               needsRestore.current = false;
@@ -293,23 +303,74 @@ export function AdvisorScreen({
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <View style={styles.homeHeader}>
-              <Text accessibilityRole="header" style={styles.title}>顾问</Text>
+              <Text style={typography.heroTitle}>今天，{'\n'}想聊点什么？</Text>
               <Landscape />
-              <Text>咨询标题（选填）</Text>
-              <TextInput accessibilityLabel="咨询标题" value={title} onChangeText={setTitle} maxLength={120} editable={!busy} />
-              <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
-              {!guidanceAllowed && <Text>当前年龄资料适用低风险通用指导。可在「我的」更新年龄。</Text>}
-              {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
-              {error ? <Button title="重新读取" disabled={busy} onPress={refresh} /> : null}
+              <View style={styles.homeComposeCard}>
+                <TextInput
+                  accessibilityLabel="咨询标题"
+                  placeholder="说说今天和孩子相处的小事（标题选填）…"
+                  value={title}
+                  onChangeText={setTitle}
+                  maxLength={120}
+                  editable={!busy}
+                  style={styles.homeComposeInput}
+                />
+                <View style={styles.homeComposeFooter}>
+                  <Text style={typography.meta}>直接开始新对话</Text>
+                  <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
+                </View>
+              </View>
+              {!guidanceAllowed ? (
+                <Text style={typography.meta}>当前年龄资料适用低风险通用指导。可在「我的」更新年龄。</Text>
+              ) : null}
+              {status ? (
+                <View style={styles.homeStatusRow}>
+                  <Text accessibilityLiveRegion="polite" style={typography.meta}>{status}</Text>
+                  {error ? <InlineAction label="重新读取" disabled={busy} onPress={refresh} /> : null}
+                </View>
+              ) : null}
+              {conversations.length > 0 ? (
+                <Text accessibilityRole="header" style={styles.homeSectionTitle}>最近聊过</Text>
+              ) : null}
             </View>
           }
           data={conversations}
           keyExtractor={item => item.id}
-          ListEmptyComponent={loading || error ? null : <Text>暂无咨询记录</Text>}
-          ListFooterComponent={footer}
-          renderItem={({ item, index }) => (
-            <Button title={index === 0 ? '继续最近咨询 · ' + item.title : item.title} disabled={busy || loading} onPress={() => openConversation(item)} />
+          ListEmptyComponent={loading || error ? null : (
+            <View style={styles.emptyBox}>
+              <Ionicons name="chatbubble-ellipses-outline" size={28} color={palette.primary} />
+              <Text style={typography.meta}>暂无咨询记录，可以从上面直接开始</Text>
+            </View>
           )}
+          ListFooterComponent={footer}
+          renderItem={({ item, index }) => {
+            const tileTone = index % 3 === 1 ? styles.tileClay : index % 3 === 2 ? styles.tileSky : styles.tileSage;
+            const iconName = index % 3 === 1 ? 'sunny-outline' : index % 3 === 2 ? 'moon-outline' : 'leaf-outline';
+            const iconColor = index % 3 === 1 ? palette.clay : index % 3 === 2 ? palette.skyInk : palette.primary;
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: busy || loading }}
+                disabled={busy || loading}
+                onPress={() => openConversation(item)}
+                style={({ pressed }) => [
+                  styles.convRow,
+                  index > 0 && styles.convRowBorder,
+                  pressed && styles.iconPressed,
+                  (busy || loading) && styles.iconDisabled,
+                ]}
+              >
+                <View style={[styles.convTile, tileTone]}>
+                  <Ionicons name={iconName} size={20} color={iconColor} />
+                </View>
+                <View style={styles.convBody}>
+                  <Text numberOfLines={1} ellipsizeMode="tail" style={styles.convTitle}>{item.title}</Text>
+                  {index === 0 ? <Text style={typography.meta}>继续最近咨询</Text> : null}
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+              </Pressable>
+            );
+          }}
         />
       </KeyboardAvoidingView>
     );
@@ -539,9 +600,70 @@ export function AdvisorScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.canvas },
-  homeHeader: { gap: 12, paddingVertical: 8 },
-  list: { paddingHorizontal: 20, paddingVertical: 8, gap: 12 },
-  title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
+  homeList: { paddingHorizontal: 24, paddingTop: 4, paddingBottom: 28 },
+  homeHeader: { gap: 14, paddingBottom: 8 },
+  homeComposeCard: {
+    backgroundColor: palette.surface,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: palette.borderLight,
+    padding: 16,
+    gap: 12,
+  },
+  homeComposeInput: {
+    borderWidth: 0,
+    paddingHorizontal: 2,
+    paddingVertical: 4,
+    minHeight: 44,
+    backgroundColor: 'transparent',
+  },
+  homeComposeFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  homeStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  homeSectionTitle: {
+    color: palette.ink,
+    fontSize: 18,
+    lineHeight: 26,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  emptyBox: {
+    alignItems: 'center',
+    paddingVertical: 32,
+    gap: 8,
+  },
+  convRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    minHeight: 72,
+    paddingVertical: 12,
+  },
+  convRowBorder: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+  },
+  convTile: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileSage: { backgroundColor: palette.sage },
+  tileClay: { backgroundColor: palette.clayWash },
+  tileSky: { backgroundColor: palette.skyWash },
+  convBody: { flex: 1, minWidth: 0, gap: 2 },
+  convTitle: { fontSize: 16, lineHeight: 24, color: palette.ink, fontWeight: '500' },
   statusBar: {
     flexDirection: 'row',
     alignItems: 'center',
