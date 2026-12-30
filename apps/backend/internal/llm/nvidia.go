@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,10 +11,34 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
+	"github.com/openai/openai-go/packages/param"
+	"github.com/openai/openai-go/shared"
 )
 
 const maxResponseBytes = 1 << 20 // 1 MiB
 
+type OpenAICompatibleConfig struct {
+	ProviderName string
+	APIKey       string
+	BaseURL      string
+	Model        string
+	Timeout      time.Duration
+	HTTPClient   *http.Client
+}
+
+// OpenAICompatibleProvider adapts any OpenAI Chat Completions compatible upstream
+// (NVIDIA NIM, OpenAI, DeepSeek, etc.) using the official openai-go SDK.
+type OpenAICompatibleProvider struct {
+	providerName string
+	model        string
+	timeout      time.Duration
+	client       openai.Client
+}
+
+// NvidiaConfig keeps backwards-compatible configuration for NVIDIA NIM endpoints.
 type NvidiaConfig struct {
 	APIKey     string
 	BaseURL    string
@@ -24,228 +47,194 @@ type NvidiaConfig struct {
 	HTTPClient *http.Client
 }
 
-type NvidiaProvider struct {
-	apiKey  string
-	baseURL string
-	model   string
-	timeout time.Duration
-	client  *http.Client
-}
+// NvidiaProvider aliases the shared OpenAI-compatible adapter for NVIDIA NIM.
+type NvidiaProvider = OpenAICompatibleProvider
 
 func NewNvidia(cfg NvidiaConfig) (*NvidiaProvider, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = DefaultNvidiaBaseURL
+	}
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = DefaultNvidiaModel
+	}
+	return NewOpenAICompatible(OpenAICompatibleConfig{
+		ProviderName: ProviderNvidia,
+		APIKey:       cfg.APIKey,
+		BaseURL:      baseURL,
+		Model:        model,
+		Timeout:      cfg.Timeout,
+		HTTPClient:   cfg.HTTPClient,
+	})
+}
+
+func NewOpenAICompatible(cfg OpenAICompatibleConfig) (*OpenAICompatibleProvider, error) {
+	providerName := strings.ToLower(strings.TrimSpace(cfg.ProviderName))
+	if providerName == "" {
+		providerName = ProviderOpenAICompatible
+	}
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, fmt.Errorf("%w: missing api key", ErrInvalidConfig)
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
-		baseURL = DefaultNvidiaBaseURL
+		return nil, fmt.Errorf("%w: missing base URL", ErrInvalidConfig)
 	}
 	if err := validateEndpointURL(baseURL); err != nil {
 		return nil, err
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = DefaultNvidiaModel
+		return nil, fmt.Errorf("%w: missing model", ErrInvalidConfig)
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: timeout}
+
+	baseClient := cfg.HTTPClient
+	if baseClient == nil {
+		baseClient = &http.Client{Timeout: timeout}
 	}
-	return &NvidiaProvider{
-		apiKey:  cfg.APIKey,
-		baseURL: baseURL,
-		model:   model,
-		timeout: timeout,
-		client:  client,
+	wrappedClient := *baseClient
+	wrappedClient.Transport = &limitedBodyTransport{
+		base:     baseClient.Transport,
+		maxBytes: maxResponseBytes,
+	}
+
+	client := openai.NewClient(
+		option.WithAPIKey(cfg.APIKey),
+		option.WithBaseURL(baseURL+"/"),
+		option.WithHTTPClient(&wrappedClient),
+		option.WithMaxRetries(0),
+	)
+
+	return &OpenAICompatibleProvider{
+		providerName: providerName,
+		model:        model,
+		timeout:      timeout,
+		client:       client,
 	}, nil
 }
 
-func (n *NvidiaProvider) Name() string  { return ProviderNvidia }
-func (n *NvidiaProvider) Model() string { return n.model }
+func (p *OpenAICompatibleProvider) Name() string  { return p.providerName }
+func (p *OpenAICompatibleProvider) Model() string { return p.model }
 
-type openAIMessage struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	ToolCallID string `json:"tool_call_id,omitempty"`
-}
-
-type openAITool struct {
-	Type     string             `json:"type"`
-	Function openAIToolFunction `json:"function"`
-}
-
-type openAIToolFunction struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-}
-
-type openAIChatRequest struct {
-	Model          string          `json:"model"`
-	Messages       []openAIMessage `json:"messages"`
-	Tools          []openAITool    `json:"tools,omitempty"`
-	MaxTokens      int             `json:"max_tokens,omitempty"`
-	Temperature    *float64        `json:"temperature,omitempty"`
-	ResponseFormat *struct {
-		Type string `json:"type"`
-	} `json:"response_format,omitempty"`
-}
-
-type openAIChatResponse struct {
-	Model   string `json:"model"`
-	Choices []struct {
-		FinishReason string `json:"finish_reason"`
-		Message      struct {
-			Role      string `json:"role"`
-			Content   string `json:"content"`
-			ReasoningContent string `json:"reasoning_content"`
-			ToolCalls []struct {
-				ID       string `json:"id"`
-				Type     string `json:"type"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
-		} `json:"message"`
-	} `json:"choices"`
-	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-	} `json:"usage"`
-}
-
-func (n *NvidiaProvider) Generate(ctx context.Context, req Request) (Response, error) {
+func (p *OpenAICompatibleProvider) Generate(ctx context.Context, req Request) (Response, error) {
 	start := time.Now()
-	callCtx, cancel := context.WithTimeout(ctx, n.timeout)
+	callCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	messages := make([]openAIMessage, 0, len(req.Messages)+1)
+	messages := make([]openai.ChatCompletionMessageParamUnion, 0, len(req.Messages)+1)
 	if strings.TrimSpace(req.SystemPrompt) != "" {
-		messages = append(messages, openAIMessage{
-			Role:    string(RoleSystem),
-			Content: req.SystemPrompt,
-		})
+		messages = append(messages, openai.SystemMessage(req.SystemPrompt))
 	}
 	for _, m := range req.Messages {
-		messages = append(messages, openAIMessage{
-			Role:       string(m.Role),
-			Content:    m.Content,
-			ToolCallID: m.ToolCallID,
-		})
+		switch m.Role {
+		case RoleSystem:
+			messages = append(messages, openai.SystemMessage(m.Content))
+		case RoleUser:
+			messages = append(messages, openai.UserMessage(m.Content))
+		case RoleAssistant:
+			messages = append(messages, openai.AssistantMessage(m.Content))
+		case RoleTool:
+			messages = append(messages, openai.ToolMessage(m.Content, m.ToolCallID))
+		default:
+			return Response{}, &ProviderError{
+				Kind:      ErrInvalidConfig,
+				Provider:  p.providerName,
+				Code:      "invalid_role",
+				Retryable: false,
+			}
+		}
 	}
 	if len(messages) == 0 {
 		return Response{}, &ProviderError{
 			Kind:      ErrInvalidConfig,
-			Provider:  ProviderNvidia,
+			Provider:  p.providerName,
 			Code:      "empty_messages",
 			Retryable: false,
 		}
 	}
 
-	payload := openAIChatRequest{
-		Model:       n.model,
-		Messages:    messages,
-		MaxTokens:   req.MaxTokens,
-		Temperature: req.Temperature,
+	params := openai.ChatCompletionNewParams{
+		Model:    shared.ChatModel(p.model),
+		Messages: messages,
+	}
+	if req.MaxTokens > 0 {
+		params.MaxTokens = param.NewOpt(int64(req.MaxTokens))
+	}
+	if req.Temperature != nil {
+		params.Temperature = param.NewOpt(*req.Temperature)
 	}
 	if len(req.Tools) > 0 {
-		payload.Tools = make([]openAITool, 0, len(req.Tools))
+		tools := make([]openai.ChatCompletionToolParam, 0, len(req.Tools))
 		for _, t := range req.Tools {
-			payload.Tools = append(payload.Tools, openAITool{
-				Type: "function",
-				Function: openAIToolFunction{
-					Name:        t.Name,
-					Description: t.Description,
-					Parameters:  t.Parameters,
-				},
-			})
+			fn := shared.FunctionDefinitionParam{
+				Name: t.Name,
+			}
+			if t.Description != "" {
+				fn.Description = param.NewOpt(t.Description)
+			}
+			if len(t.Parameters) > 0 {
+				var parsed shared.FunctionParameters
+				if err := json.Unmarshal(t.Parameters, &parsed); err != nil {
+					return Response{}, &ProviderError{
+						Kind:      ErrInvalidConfig,
+						Provider:  p.providerName,
+						Code:      "invalid_tool_parameters",
+						Retryable: false,
+					}
+				}
+				fn.Parameters = parsed
+			}
+			tools = append(tools, openai.ChatCompletionToolParam{Function: fn})
 		}
+		params.Tools = tools
 	}
 	if req.JSONMode {
-		payload.ResponseFormat = &struct {
-			Type string `json:"type"`
-		}{Type: "json_object"}
+		jsonObj := shared.NewResponseFormatJSONObjectParam()
+		params.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{
+			OfJSONObject: &jsonObj,
+		}
 	}
 
-	bodyBytes, err := json.Marshal(payload)
+	completion, err := p.client.Chat.Completions.New(callCtx, params)
 	if err != nil {
+		return Response{}, p.classifyError(callCtx, err)
+	}
+	if completion == nil || len(completion.Choices) == 0 {
 		return Response{}, &ProviderError{
-			Kind:      ErrInvalidConfig,
-			Provider:  ProviderNvidia,
-			Code:      "marshal_error",
+			Kind:      ErrInvalidResponse,
+			Provider:  p.providerName,
+			Code:      "invalid_json",
 			Retryable: false,
 		}
 	}
 
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, n.baseURL+"/chat/completions", bytes.NewReader(bodyBytes))
+	choice := completion.Choices[0]
+	// Never fall back to reasoning_content; strip any inline <think>...</think> blocks
+	// and reject unclosed thinking tags.
+	content, err := StripThinking(choice.Message.Content)
 	if err != nil {
 		return Response{}, &ProviderError{
-			Kind:      ErrInvalidConfig,
-			Provider:  ProviderNvidia,
-			Code:      "request_error",
+			Kind:      ErrInvalidResponse,
+			Provider:  p.providerName,
+			Code:      "unclosed_thinking",
 			Retryable: false,
 		}
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+n.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
 
-	httpResp, err := n.client.Do(httpReq)
-	if err != nil {
-		return Response{}, classifyTransportError(callCtx, err)
-	}
-	defer httpResp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxResponseBytes+1))
-	if err != nil {
-		return Response{}, classifyTransportError(callCtx, err)
-	}
-	if len(respBody) > maxResponseBytes {
-		return Response{}, &ProviderError{
-			Kind:       ErrInvalidResponse,
-			Provider:   ProviderNvidia,
-			Code:       "response_too_large",
-			StatusCode: httpResp.StatusCode,
-			Retryable:  false,
-		}
-	}
-
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return Response{}, classifyStatusError(httpResp.StatusCode, httpResp.Header.Get("Retry-After"))
-	}
-
-	var decoded openAIChatResponse
-	if err := json.Unmarshal(respBody, &decoded); err != nil || len(decoded.Choices) == 0 {
-		return Response{}, &ProviderError{
-			Kind:       ErrInvalidResponse,
-			Provider:   ProviderNvidia,
-			Code:       "invalid_json",
-			StatusCode: httpResp.StatusCode,
-			Retryable:  false,
-		}
-	}
-
-	choice := decoded.Choices[0]
-	content := strings.TrimSpace(choice.Message.Content)
-	if content == "" {
-		content = strings.TrimSpace(choice.Message.ReasoningContent)
-	}
 	toolCalls := make([]ToolCall, 0, len(choice.Message.ToolCalls))
 	for _, tc := range choice.Message.ToolCalls {
 		args := json.RawMessage(tc.Function.Arguments)
 		if len(args) == 0 || !json.Valid(args) {
 			return Response{}, &ProviderError{
-				Kind:       ErrInvalidResponse,
-				Provider:   ProviderNvidia,
-				Code:       "invalid_tool_arguments",
-				StatusCode: httpResp.StatusCode,
-				Retryable:  false,
+				Kind:      ErrInvalidResponse,
+				Provider:  p.providerName,
+				Code:      "invalid_tool_arguments",
+				Retryable: false,
 			}
 		}
 		toolCalls = append(toolCalls, ToolCall{
@@ -256,40 +245,111 @@ func (n *NvidiaProvider) Generate(ctx context.Context, req Request) (Response, e
 	}
 	if content == "" && len(toolCalls) == 0 {
 		return Response{}, &ProviderError{
-			Kind:       ErrInvalidResponse,
-			Provider:   ProviderNvidia,
-			Code:       "empty_completion",
-			StatusCode: httpResp.StatusCode,
-			Retryable:  false,
+			Kind:      ErrInvalidResponse,
+			Provider:  p.providerName,
+			Code:      "empty_completion",
+			Retryable: false,
 		}
 	}
 
-	modelName := decoded.Model
+	modelName := completion.Model
 	if modelName == "" {
-		modelName = n.model
+		modelName = p.model
 	}
 	return Response{
 		Content:          content,
 		ToolCalls:        toolCalls,
-		Provider:         ProviderNvidia,
+		Provider:         p.providerName,
 		Model:            modelName,
 		PromptVersion:    req.PromptVersion,
 		KnowledgeVersion: req.KnowledgeVersion,
 		FinishReason:     choice.FinishReason,
 		Usage: Usage{
-			PromptTokens:     decoded.Usage.PromptTokens,
-			CompletionTokens: decoded.Usage.CompletionTokens,
-			TotalTokens:      decoded.Usage.TotalTokens,
+			PromptTokens:     int(completion.Usage.PromptTokens),
+			CompletionTokens: int(completion.Usage.CompletionTokens),
+			TotalTokens:      int(completion.Usage.TotalTokens),
 		},
 		Latency: time.Since(start),
 	}, nil
 }
 
-func classifyTransportError(ctx context.Context, err error) error {
+var errResponseTooLarge = errors.New("llm response exceeds maximum size")
+
+type limitedBodyTransport struct {
+	base     http.RoundTripper
+	maxBytes int64
+}
+
+func (t *limitedBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt := t.base
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil || resp == nil || resp.Body == nil {
+		return resp, err
+	}
+	resp.Body = &sizeLimitedReadCloser{
+		rc:       resp.Body,
+		maxBytes: t.maxBytes,
+	}
+	return resp, nil
+}
+
+type sizeLimitedReadCloser struct {
+	rc       io.ReadCloser
+	read     int64
+	maxBytes int64
+}
+
+func (s *sizeLimitedReadCloser) Read(p []byte) (int, error) {
+	n, err := s.rc.Read(p)
+	s.read += int64(n)
+	if s.read > s.maxBytes {
+		return 0, errResponseTooLarge
+	}
+	return n, err
+}
+
+func (s *sizeLimitedReadCloser) Close() error {
+	return s.rc.Close()
+}
+
+func (p *OpenAICompatibleProvider) classifyError(ctx context.Context, err error) error {
+	if errors.Is(err, errResponseTooLarge) {
+		return &ProviderError{
+			Kind:      ErrInvalidResponse,
+			Provider:  p.providerName,
+			Code:      "response_too_large",
+			Retryable: false,
+		}
+	}
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) {
+		retryAfter := ""
+		if apiErr.Response != nil {
+			retryAfter = apiErr.Response.Header.Get("Retry-After")
+		}
+		return classifyStatusError(p.providerName, apiErr.StatusCode, retryAfter)
+	}
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || strings.Contains(strings.ToLower(err.Error()), "content-type") || strings.Contains(strings.ToLower(err.Error()), "content type") {
+		return &ProviderError{
+			Kind:      ErrInvalidResponse,
+			Provider:  p.providerName,
+			Code:      "invalid_json",
+			Retryable: false,
+		}
+	}
+	return classifyTransportError(p.providerName, ctx, err)
+}
+
+func classifyTransportError(provider string, ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &ProviderError{
 			Kind:      ErrTimeout,
-			Provider:  ProviderNvidia,
+			Provider:  provider,
 			Code:      "timeout",
 			Retryable: true,
 		}
@@ -298,25 +358,25 @@ func classifyTransportError(ctx context.Context, err error) error {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return &ProviderError{
 			Kind:      ErrTimeout,
-			Provider:  ProviderNvidia,
+			Provider:  provider,
 			Code:      "timeout",
 			Retryable: true,
 		}
 	}
 	return &ProviderError{
 		Kind:      ErrUnavailable,
-		Provider:  ProviderNvidia,
+		Provider:  provider,
 		Code:      "transport_error",
 		Retryable: true,
 	}
 }
 
-func classifyStatusError(status int, retryAfterHeader string) error {
+func classifyStatusError(provider string, status int, retryAfterHeader string) error {
 	switch {
 	case status == http.StatusTooManyRequests:
 		return &ProviderError{
 			Kind:       ErrRateLimited,
-			Provider:   ProviderNvidia,
+			Provider:   provider,
 			Code:       "rate_limited",
 			StatusCode: status,
 			RetryAfter: parseRetryAfter(retryAfterHeader),
@@ -325,7 +385,7 @@ func classifyStatusError(status int, retryAfterHeader string) error {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return &ProviderError{
 			Kind:       ErrUnauthorized,
-			Provider:   ProviderNvidia,
+			Provider:   provider,
 			Code:       "unauthorized",
 			StatusCode: status,
 			Retryable:  false,
@@ -333,7 +393,7 @@ func classifyStatusError(status int, retryAfterHeader string) error {
 	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
 		return &ProviderError{
 			Kind:       ErrTimeout,
-			Provider:   ProviderNvidia,
+			Provider:   provider,
 			Code:       "upstream_timeout",
 			StatusCode: status,
 			Retryable:  true,
@@ -341,7 +401,7 @@ func classifyStatusError(status int, retryAfterHeader string) error {
 	case status >= 500:
 		return &ProviderError{
 			Kind:       ErrUnavailable,
-			Provider:   ProviderNvidia,
+			Provider:   provider,
 			Code:       "upstream_unavailable",
 			StatusCode: status,
 			Retryable:  true,
@@ -349,7 +409,7 @@ func classifyStatusError(status int, retryAfterHeader string) error {
 	default:
 		return &ProviderError{
 			Kind:       ErrInvalidResponse,
-			Provider:   ProviderNvidia,
+			Provider:   provider,
 			Code:       "upstream_rejected",
 			StatusCode: status,
 			Retryable:  false,

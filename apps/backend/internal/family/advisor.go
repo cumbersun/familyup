@@ -441,7 +441,7 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 				science = scienceOutcome{Degraded: true, Code: "age_scope"}
 			}
 		}
-		result := generateAdvisorReply(generation, provider, record, eligible, science, modelMessages...)
+		result := generateAdvisorReply(generation, provider, record, eligible, profile.Profile, science, modelMessages...)
 		if result.Reply != "" {
 			for _, block := range contextBlocks {
 				for _, source := range block.Sources {

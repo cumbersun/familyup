@@ -298,3 +298,88 @@ func TestAdvisorWithRealNvidiaProviderAndUnconfiguredComingSoon(t *testing.T) {
 		t.Fatalf("expected coming soon when LLM is unconfigured, got %+v", reply)
 	}
 }
+
+func TestProfileIdentityFieldsAndAdvisorContextInjection(t *testing.T) {
+	db := openTestDB(t)
+	var captured llm.Request
+	provider := newTestLLMProviderFunc(func(_ context.Context, req llm.Request) (llm.Response, error) {
+		captured = req
+		return llm.Response{
+			Content:       "可以先蹲下来陪孩子观察一会儿，再温和询问他的想法。",
+			Provider:      llm.ProviderNvidia,
+			Model:         llm.DefaultNvidiaModel,
+			PromptVersion: req.PromptVersion,
+			FinishReason:  "stop",
+		}, nil
+	})
+	owner := newQueueFixture(t, db, provider)
+
+	// Reject oversized identity fields.
+	owner.call(t, http.MethodPut, "/family/profile", owner.token, nil, map[string]any{
+		"childNickname": strings.Repeat("满", 61),
+		"background":    "虚构家庭背景",
+	}, http.StatusBadRequest, nil)
+	owner.call(t, http.MethodPut, "/family/profile", owner.token, nil, map[string]any{
+		"parentRelation": strings.Repeat("亲", 41),
+		"background":     "虚构家庭背景",
+	}, http.StatusBadRequest, nil)
+
+	// Save optional identity fields and verify readback.
+	var profileResp struct {
+		Profile struct {
+			ChildNickname  string `json:"childNickname"`
+			ParentName     string `json:"parentName"`
+			ParentRelation string `json:"parentRelation"`
+			Background     string `json:"background"`
+		} `json:"profile"`
+	}
+	owner.call(t, http.MethodPut, "/family/profile", owner.token, nil, map[string]any{
+		"childNickname":  "小满",
+		"parentName":     "小满妈妈",
+		"parentRelation": "妈妈",
+		"background":     "平时由爸爸妈妈一起照顾",
+	}, http.StatusOK, &profileResp)
+	if profileResp.Profile.ChildNickname != "小满" || profileResp.Profile.ParentName != "小满妈妈" ||
+		profileResp.Profile.ParentRelation != "妈妈" || profileResp.Profile.Background != "平时由爸爸妈妈一起照顾" {
+		t.Fatalf("unexpected saved profile fields: %+v", profileResp.Profile)
+	}
+
+	// Eligible & consented consultation injects family background into SystemPrompt.
+	var conv, msg struct{ ID string }
+	owner.call(t, http.MethodPost, "/advisor/conversations", owner.token,
+		map[string]string{"Idempotency-Key": "ctx-chat"}, nil, http.StatusOK, &conv)
+	owner.call(t, http.MethodPost, "/advisor/conversations/"+conv.ID+"/messages", owner.token,
+		map[string]string{"Idempotency-Key": "ctx-msg-1"},
+		map[string]string{"text": "去公园不敢加入小朋友怎么办？"}, http.StatusOK, &msg)
+	owner.call(t, http.MethodPost, "/advisor/messages/"+msg.ID+"/reply", owner.token, nil, nil, http.StatusOK, nil)
+
+	for _, want := range []string{"4", "小满", "小满妈妈", "妈妈", "平时由爸爸妈妈一起照顾"} {
+		if !strings.Contains(captured.SystemPrompt, want) {
+			t.Fatalf("expected SystemPrompt to contain %q, got: %s", want, captured.SystemPrompt)
+		}
+	}
+	if captured.MaxTokens != 2048 {
+		t.Fatalf("expected advisor MaxTokens=2048, got %d", captured.MaxTokens)
+	}
+
+	// Non-eligible age basis (estimated_years) must NOT inject personalized family background.
+	owner.call(t, http.MethodPut, "/family/profile", owner.token, nil, map[string]any{
+		"ageKind":        "estimated_years",
+		"ageYears":       4,
+		"childNickname":  "小满",
+		"parentName":     "小满妈妈",
+		"parentRelation": "妈妈",
+		"background":     "平时由爸爸妈妈一起照顾",
+	}, http.StatusOK, nil)
+	captured = llm.Request{}
+	owner.call(t, http.MethodPost, "/advisor/conversations/"+conv.ID+"/messages", owner.token,
+		map[string]string{"Idempotency-Key": "ctx-msg-2"},
+		map[string]string{"text": "睡前总想多听一个故事怎么办？"}, http.StatusOK, &msg)
+	owner.call(t, http.MethodPost, "/advisor/messages/"+msg.ID+"/reply", owner.token, nil, nil, http.StatusOK, nil)
+
+	for _, forbidden := range []string{"小满", "小满妈妈", "平时由爸爸妈妈一起照顾"} {
+		if strings.Contains(captured.SystemPrompt, forbidden) {
+			t.Fatalf("non-eligible consultation leaked %q into SystemPrompt: %s", forbidden, captured.SystemPrompt)
+		}
+	}
+}

@@ -88,7 +88,12 @@ func TestNvidiaAdapterSuccessToolCallsAndErrorHandling(t *testing.T) {
 			if got := r.Header.Get("Authorization"); got != "Bearer "+fakeSecret {
 				t.Errorf("missing or wrong auth header")
 			}
-			var req openAIChatRequest
+			var req struct {
+				Model          string            `json:"model"`
+				Messages       []json.RawMessage `json:"messages"`
+				Tools          []json.RawMessage `json:"tools"`
+				ResponseFormat map[string]any    `json:"response_format"`
+			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode request failed: %v", err)
 			}
@@ -230,4 +235,156 @@ func TestNvidiaAdapterSuccessToolCallsAndErrorHandling(t *testing.T) {
 			t.Fatalf("expected ErrInvalidResponse, got %v", err)
 		}
 	})
+}
+
+func TestThinkingIsolationAndSanitization(t *testing.T) {
+	t.Run("reasoning_content never falls back to visible content", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "deepseek-ai/deepseek-r1",
+				"choices": [{
+					"finish_reason": "stop",
+					"message": {
+						"role": "assistant",
+						"content": "",
+						"reasoning_content": "internal hidden chain of thought"
+					}
+				}]
+			}`))
+		}))
+		defer server.Close()
+
+		p, err := NewNvidia(NvidiaConfig{APIKey: "nvapi-test", BaseURL: server.URL, Timeout: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Generate(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hello"}}})
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse when only reasoning_content is present, got %v", err)
+		}
+	})
+
+	t.Run("balanced think tags are stripped from visible content", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "deepseek-ai/deepseek-r1",
+				"choices": [{
+					"finish_reason": "stop",
+					"message": {
+						"role": "assistant",
+						"content": "<think>\n先分析孩子的感受\n</think>\n可以先蹲下来抱抱孩子，再轻声说出他的情绪。"
+					}
+				}]
+			}`))
+		}))
+		defer server.Close()
+
+		p, err := NewNvidia(NvidiaConfig{APIKey: "nvapi-test", BaseURL: server.URL, Timeout: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := p.Generate(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hello"}}})
+		if err != nil {
+			t.Fatalf("Generate failed: %v", err)
+		}
+		if resp.Content != "可以先蹲下来抱抱孩子，再轻声说出他的情绪。" {
+			t.Fatalf("unexpected cleaned content: %q", resp.Content)
+		}
+	})
+
+	t.Run("unclosed think tag is rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "deepseek-ai/deepseek-r1",
+				"choices": [{
+					"finish_reason": "length",
+					"message": {
+						"role": "assistant",
+						"content": "<think>正在思考但被截断了"
+					}
+				}]
+			}`))
+		}))
+		defer server.Close()
+
+		p, err := NewNvidia(NvidiaConfig{APIKey: "nvapi-test", BaseURL: server.URL, Timeout: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Generate(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hello"}}})
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse for unclosed think tag, got %v", err)
+		}
+	})
+
+	t.Run("think-only content becomes empty and is rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "deepseek-ai/deepseek-r1",
+				"choices": [{
+					"finish_reason": "stop",
+					"message": {
+						"role": "assistant",
+						"content": "<THINK>only internal thought</THINK>   "
+					}
+				}]
+			}`))
+		}))
+		defer server.Close()
+
+		p, err := NewNvidia(NvidiaConfig{APIKey: "nvapi-test", BaseURL: server.URL, Timeout: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Generate(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hello"}}})
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("expected ErrInvalidResponse for empty post-strip content, got %v", err)
+		}
+	})
+
+	t.Run("unicode prefix with byte-length-changing casefold does not panic", func(t *testing.T) {
+		got, err := StripThinking("İ K <THINK>hidden</THINK> 温和建议")
+		if err != nil {
+			t.Fatalf("StripThinking failed: %v", err)
+		}
+		if got != "İ K  温和建议" {
+			t.Fatalf("unexpected cleaned string: %q", got)
+		}
+	})
+}
+
+func TestOpenAICompatibleProviderFactory(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "deepseek-chat",
+			"choices": [{
+				"finish_reason": "stop",
+				"message": {"role": "assistant", "content": "温和回应"}
+			}]
+		}`))
+	}))
+	defer server.Close()
+
+	p, err := New(Config{
+		Provider: ProviderOpenAICompatible,
+		APIKey:   "sk-fictional-key",
+		BaseURL:  server.URL,
+		Model:    "deepseek-chat",
+		Timeout:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New(openai_compatible) failed: %v", err)
+	}
+	if p.Name() != ProviderOpenAICompatible || p.Model() != "deepseek-chat" {
+		t.Fatalf("unexpected provider metadata: %s / %s", p.Name(), p.Model())
+	}
+	resp, err := p.Generate(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	if err != nil || resp.Content != "温和回应" {
+		t.Fatalf("unexpected response: resp=%+v err=%v", resp, err)
+	}
 }

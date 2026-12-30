@@ -26,6 +26,9 @@ type profile struct {
 	AgeMinYears                 *int   `json:"ageMinYears,omitempty"`
 	AgeMaxYears                 *int   `json:"ageMaxYears,omitempty"`
 	AgeYears                    int    `json:"ageYears"`
+	ChildNickname               string `json:"childNickname,omitempty"`
+	ParentName                  string `json:"parentName,omitempty"`
+	ParentRelation              string `json:"parentRelation,omitempty"`
 	Background                  string `json:"background"`
 	PersonalizedGuidanceAllowed bool   `json:"personalizedGuidanceAllowed"`
 }
@@ -49,6 +52,9 @@ type profileInput struct {
 	BirthMonth     string `json:"birthMonth"`
 	ConsentVersion string `json:"consentVersion"`
 	AgeYears       *int   `json:"ageYears"`
+	ChildNickname  string `json:"childNickname"`
+	ParentName     string `json:"parentName"`
+	ParentRelation string `json:"parentRelation"`
 	Background     string `json:"background"`
 }
 
@@ -77,15 +83,20 @@ func readProfile(ctx context.Context, db jobStore, userID string) (profileState,
 	var asOf, birth sql.NullTime
 	var today time.Time
 	var years sql.NullInt64
-	var kind, background sql.NullString
+	var kind, background, childNickname, parentName, parentRelation sql.NullString
 	err := db.QueryRowContext(ctx, `
 		SELECT c.id IS NOT NULL, c.granted_at, p.age_years, p.age_as_of, p.age_kind, p.birth_month,
-		       p.background, (now() AT TIME ZONE f.timezone)::date, f.invalidation_epoch
+		       p.background, p.child_nickname, p.parent_name, p.parent_relation,
+		       (now() AT TIME ZONE f.timezone)::date, f.invalidation_epoch
 		FROM familyup.families f
 		LEFT JOIN familyup.consents c ON c.family_id = f.id AND c.policy_version = $2 AND c.revoked_at IS NULL
 		LEFT JOIN familyup.profiles p ON p.family_id = f.id AND c.id IS NOT NULL
 		WHERE f.owner_id = $1 AND f.status = 'active'
-	`, userID, policyVersion).Scan(&state.ConsentGranted, &grantedAt, &years, &asOf, &kind, &birth, &background, &today, &state.InvalidationEpoch)
+	`, userID, policyVersion).Scan(
+		&state.ConsentGranted, &grantedAt, &years, &asOf, &kind, &birth,
+		&background, &childNickname, &parentName, &parentRelation,
+		&today, &state.InvalidationEpoch,
+	)
 	if err != nil {
 		return state, err
 	}
@@ -95,6 +106,9 @@ func readProfile(ctx context.Context, db jobStore, userID string) (profileState,
 	}
 	if years.Valid {
 		value := ageProfile(kind.String, int(years.Int64), asOf.Time, birth.Time, today)
+		value.ChildNickname = childNickname.String
+		value.ParentName = parentName.String
+		value.ParentRelation = parentRelation.String
 		value.Background = background.String
 		state.Profile = &value
 	}
@@ -154,6 +168,15 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF ||
 		(input.AgeYears != nil && (*input.AgeYears < 0 || *input.AgeYears > 17)) ||
 		utf8.RuneCountInString(input.Background) > 1000 || strings.ContainsRune(input.Background, 0) {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	input.ChildNickname = strings.TrimSpace(input.ChildNickname)
+	input.ParentName = strings.TrimSpace(input.ParentName)
+	input.ParentRelation = strings.TrimSpace(input.ParentRelation)
+	if utf8.RuneCountInString(input.ChildNickname) > 60 || strings.ContainsRune(input.ChildNickname, 0) ||
+		utf8.RuneCountInString(input.ParentName) > 60 || strings.ContainsRune(input.ParentName, 0) ||
+		utf8.RuneCountInString(input.ParentRelation) > 40 || strings.ContainsRune(input.ParentRelation, 0) {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
@@ -245,22 +268,36 @@ func saveProfile(w http.ResponseWriter, r *http.Request, db *sql.DB, userID stri
 		}
 	}
 	if input.AgeKind == "" {
-		_, err = tx.ExecContext(ctx, `UPDATE familyup.profiles SET background = $2, revision = revision + 1
-			WHERE family_id = $1 AND background IS DISTINCT FROM $2`, familyID, input.Background)
+		_, err = tx.ExecContext(ctx, `
+			UPDATE familyup.profiles
+			SET background = $2, child_nickname = $3, parent_name = $4, parent_relation = $5,
+			    revision = revision + 1
+			WHERE family_id = $1
+			  AND (background IS DISTINCT FROM $2
+			    OR child_nickname IS DISTINCT FROM $3
+			    OR parent_name IS DISTINCT FROM $4
+			    OR parent_relation IS DISTINCT FROM $5)
+		`, familyID, input.Background, input.ChildNickname, input.ParentName, input.ParentRelation)
 	} else {
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO familyup.profiles (family_id, age_years, age_as_of, background, age_kind, birth_month)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO familyup.profiles
+				(family_id, age_years, age_as_of, background, age_kind, birth_month, child_nickname, parent_name, parent_relation)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			ON CONFLICT (family_id) DO UPDATE SET age_years = EXCLUDED.age_years,
 				age_as_of = EXCLUDED.age_as_of, background = EXCLUDED.background,
 				age_kind = EXCLUDED.age_kind, birth_month = EXCLUDED.birth_month,
+				child_nickname = EXCLUDED.child_nickname, parent_name = EXCLUDED.parent_name,
+				parent_relation = EXCLUDED.parent_relation,
 				revision = familyup.profiles.revision + 1
 			WHERE profiles.background IS DISTINCT FROM EXCLUDED.background
+			   OR profiles.child_nickname IS DISTINCT FROM EXCLUDED.child_nickname
+			   OR profiles.parent_name IS DISTINCT FROM EXCLUDED.parent_name
+			   OR profiles.parent_relation IS DISTINCT FROM EXCLUDED.parent_relation
 			   OR profiles.age_kind IS DISTINCT FROM EXCLUDED.age_kind
 			   OR profiles.birth_month IS DISTINCT FROM EXCLUDED.birth_month
 			   OR (EXCLUDED.age_kind <> 'birth_month' AND
 			       (profiles.age_years, profiles.age_as_of) IS DISTINCT FROM (EXCLUDED.age_years, EXCLUDED.age_as_of))
-		`, familyID, reported, today, input.Background, input.AgeKind, birth)
+		`, familyID, reported, today, input.Background, input.AgeKind, birth, input.ChildNickname, input.ParentName, input.ParentRelation)
 	}
 	if err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
