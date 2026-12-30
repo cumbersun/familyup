@@ -56,6 +56,7 @@ func TestAdvisorAndDiaryScienceRetrievalAndDegradation(t *testing.T) {
 	mux := http.NewServeMux()
 	routes := append(sessions.Routes(), family.Routes(db, sessions)...)
 	routes = append(routes, family.AdvisorRoutesWithKnowledge(db, sessions, provider, lib)...)
+	routes = append(routes, family.SafetyRoutes(db, sessions, provider)...)
 	for _, route := range routes {
 		pattern := route.Method + " " + route.Path
 		handler := route.Handler
@@ -148,6 +149,7 @@ func TestAdvisorAndDiaryScienceRetrievalAndDegradation(t *testing.T) {
 	if err := family.ExtractEvents(t.Context(), db, extractJob); err != nil {
 		t.Fatal(err)
 	}
+	fixture.call(t, http.MethodPost, "/sources/"+diarySource.ID+"/safety", fixture.token, nil, nil, http.StatusOK, nil)
 	var status struct {
 		State            string     `json:"state"`
 		Observation      string     `json:"observation"`

@@ -12,7 +12,14 @@ import (
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
+const diaryObservation = "模拟观察：这是一条家长报告。可以在当前对话中补充当时发生的事和孩子的反应。"
+
 type diaryAnalysis struct {
+	Epoch            int64             `json:"invalidationEpoch"`
+	SafetyState      string            `json:"safetyState"`
+	Risk             string            `json:"risk"`
+	Delivery         string            `json:"delivery"`
+	OutputChecked    bool              `json:"outputChecked,omitempty"`
 	State            string            `json:"state"`
 	Revision         int64             `json:"revision"`
 	Observation      string            `json:"observation,omitempty"`
@@ -53,20 +60,59 @@ func currentDiaryAnalysis(ctx context.Context, tx *sql.Tx, familyID string, reco
 		WHERE a.family_id = $1 AND a.source_id = $2 AND a.source_revision = $3 AND a.epoch = $4
 		ORDER BY a.position DESC LIMIT 1
 	`, familyID, record.ID, record.Revision, epoch).Scan(&state, &encoded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return result, nil
-	}
-	if err != nil {
+	switch {
+	case err == nil:
+		result.State = state
+		if len(encoded) != 0 {
+			if err := json.Unmarshal(encoded, &result); err != nil {
+				return result, err
+			}
+		}
+	case !errors.Is(err, sql.ErrNoRows):
 		return result, err
 	}
-	result.State = state
-	if len(encoded) != 0 {
-		err = json.Unmarshal(encoded, &result)
+	result.Epoch = epoch
+	result.SafetyState, result.Risk, result.Delivery = "unchecked", "unknown", "withheld"
+	err = tx.QueryRowContext(ctx, `
+		SELECT state, risk FROM familyup.diary_safety_checks
+		WHERE family_id = $1 AND source_id = $2 AND source_revision = $3 AND epoch = $4
+	`, familyID, record.ID, record.Revision, epoch).Scan(&result.SafetyState, &result.Risk)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return result, err
 	}
-	return result, err
+	canRelease := result.State == "completed" && result.SafetyState == "completed" &&
+		result.Risk == "allowed" && result.OutputChecked && result.Observation == diaryObservation
+	result.OutputChecked = false
+	if canRelease {
+		result.Delivery = "available"
+	} else {
+		result.Observation, result.Notice, result.KnowledgeVersion = "", "", ""
+		result.ScienceCitations = nil
+	}
+	return result, nil
 }
 
 func diaryAnalysisStatus(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	// Serialize publication with correction, withdrawal and safety result updates.
+	ctx := r.Context()
+	var familyStatus string
+	if err := tx.QueryRowContext(ctx, "SELECT status FROM familyup.families WHERE id = $1 FOR SHARE", familyID).Scan(&familyStatus); err != nil {
+		writeAdvisor(w, r, tx, nil, err)
+		return
+	}
+	var ready bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT FROM familyup.consents
+		  WHERE family_id = $1 AND policy_version = $2 AND revoked_at IS NULL)
+	`, familyID, policyVersion).Scan(&ready)
+	if err != nil {
+		writeAdvisor(w, r, tx, nil, err)
+		return
+	}
+	if familyStatus != "active" || !ready {
+		profileError(w, r, http.StatusForbidden, "setup_required")
+		return
+	}
 	record, epoch, ok := diaryWithEpoch(w, r, tx, familyID)
 	if !ok {
 		return
@@ -160,7 +206,7 @@ func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, sim
 		safety := prototypeSafety(ctx, nil, record)
 		result.State, result.Notice, result.Simulated = safety.State, safetyNotice(safety.Code), true
 		if safety.Code == "" {
-			result.Observation = "模拟观察：这是一条家长报告。可以在当前对话中补充当时发生的事和孩子的反应。"
+			result.Observation = diaryObservation
 			if needsScienceSearch(record.Text) && ageYears.Valid {
 				outcome := retrieveScience(ctx, library, int(ageYears.Int64), record.Text, nil)
 				result.KnowledgeVersion = outcome.KnowledgeVersion
@@ -173,6 +219,9 @@ func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, sim
 			}
 		}
 	}
+	// The simulated observation is an exact reviewed template. Citation text
+	// is exposed only when retrieval has verified the complete citation set.
+	result.OutputChecked = result.State == "completed" && result.Observation == diaryObservation
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return err

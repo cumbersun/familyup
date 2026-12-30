@@ -1,11 +1,11 @@
 import { Button, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
-import type { Conversation, Reply } from './advisor';
+import type { Conversation } from './advisor';
 import { AuthError } from './auth';
 import {
   checkDiary, listDiary, openDiaryConversation, readDiary, readDiaryAnalysis, saveDiary, startDiaryAnalysis,
-  type DiaryAnalysis, type DiaryEntry,
+  type DiaryAnalysis, type DiaryEntry, type DiarySafety,
 } from './diary';
 import { deleteDiary } from './governance';
 import { requestMicrophoneAccess, transcribeDiaryAudio } from './speech';
@@ -24,7 +24,8 @@ export function DiaryScreen({
   const [text, setText] = useState('');
   const [date, setDate] = useState('');
   const [error, setError] = useState('');
-  const [check, setCheck] = useState<Reply | null>(null);
+  const [check, setCheck] = useState<DiarySafety | null>(null);
+  const [safetyAttempt, setSafetyAttempt] = useState(0);
   const [analysis, setAnalysis] = useState<DiaryAnalysis | null>(null);
   const [analysisLoadFailed, setAnalysisLoadFailed] = useState(false);
   const analysisKey = useRef<string | undefined>(undefined);
@@ -98,9 +99,31 @@ export function DiaryScreen({
   const activeRevision = active?.revision;
   const analysisState = analysis?.state;
 
+  const safetyState = check?.state;
+  const safetyEpoch = check?.invalidationEpoch;
+
   useEffect(() => {
     if (page !== 'detail' || !activeId) return;
-    if (analysisState === 'idle' || analysisState === 'completed' || analysisState === 'failed') return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      controller.abort();
+      setCheck({ state: 'failed', risk: 'unknown' });
+    }, 8000);
+    void checkDiary(token, controller.signal, activeId).then(result => {
+      if (!controller.signal.aborted) {
+        setCheck(result.revision === activeRevision ? result : { state: 'failed', risk: 'unknown' });
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setCheck({ state: 'failed', risk: 'unknown' });
+    }).finally(() => clearTimeout(timeout));
+    return () => {
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [activeId, activeRevision, page, safetyAttempt, token]);
+
+  useEffect(() => {
+    if (page !== 'detail' || !activeId) return;
     const controller = new AbortController();
     let inFlight = false;
     async function read() {
@@ -135,7 +158,7 @@ export function DiaryScreen({
       controller.abort();
       clearInterval(timer);
     };
-  }, [activeId, activeRevision, analysisState, page, token]);
+  }, [activeId, activeRevision, analysisState, page, safetyEpoch, safetyState, token]);
 
   function startAnalysis(id: string) {
     void run(async signal => {
@@ -172,6 +195,7 @@ export function DiaryScreen({
 
   function edit(entry: DiaryEntry | null) {
     draftRequest.current = null;
+    setCheck(null);
     setActive(entry);
     setText(entry?.text ?? '');
     setDate(entry?.occurredFrom ?? '');
@@ -196,16 +220,6 @@ export function DiaryScreen({
     else leave();
   }
 
-  async function assess(entry: DiaryEntry, signal: AbortSignal) {
-    setCheck({ state: 'generating' });
-    try {
-      const result = await checkDiary(token, signal, entry.id);
-      if (!signal.aborted) setCheck(result);
-    } catch {
-      if (!signal.aborted || signal.reason === 'timeout') setCheck({ state: 'failed' });
-    }
-  }
-
   function submit() {
     if (!text.trim()) return;
     if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -219,13 +233,13 @@ export function DiaryScreen({
       const result = await saveDiary(token, signal, text, date, active, draftRequest.current.key);
       if (signal.aborted) return;
       setActive(result);
+      setCheck(null);
       setAnalysis(null);
       setAnalysisLoadFailed(false);
       analysisKey.current = undefined;
       setPage('detail');
       setNotice('原文已保存。');
       draftRequest.current = null;
-      await assess(result, signal);
     }, '保存失败，草稿已保留。请检查日期和网络后重试。');
   }
 
@@ -268,6 +282,8 @@ export function DiaryScreen({
 
   if (page === 'detail' && active) {
     const current = active;
+    const canDisplay = check?.risk === 'allowed' && analysis?.delivery === 'available' &&
+      analysis.revision === current.revision && analysis.invalidationEpoch === check.invalidationEpoch;
     return (
       <ScrollView contentContainerStyle={styles.content}>
         <Button title="返回日记" disabled={busy} onPress={() => {
@@ -280,18 +296,19 @@ export function DiaryScreen({
         <Text>{current.occurredFrom ?? new Date(current.savedAt).toLocaleDateString('zh-CN')}</Text>
         <Text selectable>{current.text}</Text>
         {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
-        {check?.state === 'generating' ? <Text accessibilityLiveRegion="polite">正在检查安全风险…</Text> : null}
+        {!check ? <Text accessibilityLiveRegion="polite">正在检查安全风险…</Text> : null}
         {check?.notice ? <Text accessibilityLiveRegion="polite">{check.notice}</Text> : null}
-        {check?.state === 'completed' && !check.notice ? <Text>安全检查已完成。</Text> : null}
+        {check?.risk === 'allowed' ? <Text>安全检查已完成，可以继续查看通过检查的分析。</Text> : null}
         {check?.state === 'failed' ? <Text>安全检查暂不可用。</Text> : null}
         {check?.state === 'failed' ? <Button title="重试安全检查" disabled={busy}
-          onPress={() => void run(signal => assess(current, signal), '检查失败，请重试。')} /> : null}
+          onPress={() => { setCheck(null); setSafetyAttempt(value => value + 1); }} /> : null}
         <Text accessibilityRole="header" style={styles.section}>日记分析</Text>
         {analysis?.state === 'pending' && <Text accessibilityLiveRegion="polite">等待分析…</Text>}
         {analysis?.state === 'running' && <Text accessibilityLiveRegion="polite">分析中…</Text>}
         {analysis?.state === 'failed' && <Text accessibilityLiveRegion="polite">分析失败，原文仍保留。</Text>}
-        {analysis?.observation ? <Text>{analysis.observation}</Text> : null}
-        {analysis?.notice ? <Text>{analysis.notice}</Text> : null}
+        {canDisplay && analysis.observation ? <Text>{analysis.observation}</Text> : null}
+        {canDisplay && analysis.notice ? <Text>{analysis.notice}</Text> : null}
+        {analysis?.state === 'completed' && !canDisplay ? <Text>当前暂无可展示的普通分析。</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
         {analysisLoadFailed ? <Text accessibilityLiveRegion="polite">分析状态暂不可读，可返回重新打开详情。</Text> : null}
         {analysis?.state !== 'pending' && analysis?.state !== 'running' && (

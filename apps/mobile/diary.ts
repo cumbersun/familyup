@@ -36,7 +36,13 @@ export async function saveDiary(
   return response.json();
 }
 
-export async function checkDiary(token: string, signal: AbortSignal, id: string): Promise<Reply> {
+export type DiarySafety = Reply & {
+  risk?: 'allowed' | 'response_required' | 'unknown';
+  revision?: number;
+  invalidationEpoch?: number;
+};
+
+export async function checkDiary(token: string, signal: AbortSignal, id: string): Promise<DiarySafety> {
   const response = await request('/sources/' + id + '/safety', 'POST', signal, undefined, token);
   return response.json();
 }
@@ -44,6 +50,10 @@ export async function checkDiary(token: string, signal: AbortSignal, id: string)
 export type DiaryAnalysis = {
   state: 'idle' | 'pending' | 'running' | 'completed' | 'failed';
   revision: number;
+  safetyState: "unchecked" | "completed" | "failed";
+  risk: "allowed" | "response_required" | "unknown";
+  delivery: "withheld" | "available";
+  invalidationEpoch: number;
   observation?: string;
   notice?: string;
 };

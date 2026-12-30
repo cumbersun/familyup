@@ -96,8 +96,8 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	}
 	path := "/diary/" + stored.ID + "/analysis"
 	type status struct {
-		State, Observation string
-		Revision           int
+		State, Observation, SafetyState, Risk, Delivery string
+		Revision                                        int
 	}
 	var result status
 	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
@@ -132,8 +132,28 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 			t.Fatal(err)
 		}
 		owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
-		if result.State != "completed" || result.Observation == "" || result.Revision != 1 {
-			t.Fatal("retry or reanalysis failed")
+		if key == "retry-analysis" {
+			if result.State != "completed" || result.Observation != "" || result.Delivery != "withheld" ||
+				result.SafetyState != "unchecked" || result.Risk != "unknown" {
+				t.Fatalf("analysis was available before safety checking: %+v", result)
+			}
+			owner.call(t, http.MethodPost, "/sources/"+stored.ID+"/safety", owner.token, nil, nil, http.StatusOK, nil)
+			if _, err := db.ExecContext(t.Context(), `
+				UPDATE familyup.diary_safety_checks SET state = 'failed', risk = 'unknown'
+				WHERE family_id = $1 AND source_id = $2
+			`, owner.familyID, stored.ID); err != nil {
+				t.Fatal(err)
+			}
+			owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+			if result.Observation != "" || result.Delivery != "withheld" || result.SafetyState != "failed" {
+				t.Fatalf("failed safety check published analysis: %+v", result)
+			}
+			owner.call(t, http.MethodPost, "/sources/"+stored.ID+"/safety", owner.token, nil, nil, http.StatusOK, nil)
+			owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+		}
+		if result.State != "completed" || result.Observation == "" || result.Revision != 1 ||
+			result.Delivery != "available" || result.Risk != "allowed" {
+			t.Fatalf("verified analysis was not available: %+v", result)
 		}
 	}
 	var diary struct {
@@ -158,9 +178,16 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 		t.Fatal("linked diary source missing from advisor context")
 	}
 	owner.call(t, http.MethodPatch, "/sources/"+stored.ID, owner.token, nil,
-		map[string]any{"text": "日记的后续修改", "expectedRevision": 1}, http.StatusOK, nil)
+		map[string]any{"text": "虚构日记的后续修改：怀疑孩子遭遇体罚。", "expectedRevision": 1}, http.StatusOK, nil)
 	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
-	if result.State != "idle" || result.Revision != 2 {
+	if result.State != "idle" || result.Revision != 2 || result.Risk != "unknown" || result.Delivery != "withheld" {
 		t.Fatal("editing published a stale analysis")
+	}
+	owner.call(t, http.MethodPost, "/sources/"+stored.ID+"/safety", owner.token, nil, nil, http.StatusOK, nil)
+	result = status{}
+	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
+	if result.SafetyState != "completed" || result.Risk != "response_required" ||
+		result.Delivery != "withheld" || result.Observation != "" {
+		t.Fatalf("check completion incorrectly authorized release: %+v", result)
 	}
 }

@@ -28,6 +28,7 @@ var prototypeRiskPatterns = []struct {
 }
 
 type safetyResult struct {
+	Risk             string            `json:"risk,omitempty"`
 	State            string            `json:"state"`
 	Code             string            `json:"code,omitempty"`
 	Notice           string            `json:"notice,omitempty"`
@@ -130,6 +131,17 @@ func SafetyRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []r
 		if provider != nil && provider.Simulated() {
 			result = prototypeSafety(ctx, provider, record)
 		}
+		if record.Entry == "diary" {
+			switch {
+			case result.State != "completed":
+				result.Risk = "unknown"
+			case result.Code != "":
+				result.Risk = "response_required"
+			default:
+				result.Risk = "allowed"
+			}
+		}
+
 		err = CommitWithCheck(ctx, db, CommitCheck{
 			FamilyID: familyID, ExpectedEpoch: &epoch,
 			Sources: []SourceRef{{SourceID: id, Revision: record.Revision}},
@@ -141,6 +153,15 @@ func SafetyRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []r
 			)`, familyID, policyVersion).Scan(&ready)
 			if err == nil && !ready {
 				return ErrFamilyInactive
+			}
+			if err == nil && record.Entry == "diary" {
+				_, err = tx.ExecContext(ctx, `
+					INSERT INTO familyup.diary_safety_checks
+						(family_id, source_id, source_revision, epoch, state, risk)
+					VALUES ($1, $2, $3, $4, $5, $6)
+					ON CONFLICT (family_id, source_id, source_revision, epoch)
+					DO UPDATE SET state = EXCLUDED.state, risk = EXCLUDED.risk
+				`, familyID, id, record.Revision, epoch, result.State, result.Risk)
 			}
 			return err
 		})
