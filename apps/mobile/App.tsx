@@ -1,10 +1,11 @@
 import { Button, Text, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, BackHandler, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, AppState, BackHandler, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { checkHealth } from './health';
 import { AuthError, logout, requestProfile, type ProfileState, type Session } from './auth';
 import { ProfileForm } from './ProfileForm';
+import { RightsRequests } from './RightsRequests';
 import { SignIn } from './SignIn';
 import { AdvisorScreen } from './AdvisorScreen';
 import type { Conversation } from './advisor';
@@ -75,7 +76,7 @@ const tabs = [
 
 type Tab = typeof tabs[number]['id'];
 
-function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (message: string) => void }) {
+function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (message: string, receipt?: string) => void }) {
   const [profileState, setProfileState] = useState<ProfileState | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [profileAttempt, setProfileAttempt] = useState(0);
@@ -179,11 +180,32 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [linkedConversation, setLinkedConversation] = useState<Conversation>();
   const [diaryDirty, setDiaryDirty] = useState(false);
   const [showCognition, setShowCognition] = useState(false);
+  const [showGovernance, setShowGovernance] = useState(false);
+  useEffect(() => {
+    let active = true;
+    function openLink(url: string | null) {
+      if (!active || !url) return;
+      if (url === 'familyup://privacy' || url === 'familyup:///privacy') {
+        setShowGovernance(true);
+      }
+    }
+    const subscription = Linking.addEventListener('url', event => openLink(event.url));
+    void Linking.getInitialURL().then(openLink, () => undefined);
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
   const setupRequired = !profileState?.consentGranted || !profileState.profile;
   const guidanceAllowed = profileState?.profile?.personalizedGuidanceAllowed === true && !loadFailed;
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showGovernance) {
+        setShowGovernance(false);
+        return true;
+      }
       if (editing || setupRequired || showCognition) return false;
       if (tab === 'profile') {
         setTab('advisor');
@@ -192,11 +214,57 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
       return false;
     });
     return () => subscription.remove();
-  }, [editing, setupRequired, showCognition, tab]);
+  }, [editing, setupRequired, showCognition, showGovernance, tab]);
 
   return (
     <SafeAreaView style={styles.screen}>
-      {!profileState ? (
+      {showGovernance ? (
+        <ScrollView style={styles.content} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+          <View style={styles.card}>
+            <Text accessibilityRole="header" style={styles.heading}>数据与隐私管理</Text>
+            <Text>当前授权版本 {profileState?.policyVersion}</Text>
+            <Text>{profileState?.consentGranted ? '已授权处理家庭资料并提供适龄指导' : '当前未授权处理家庭资料'}</Text>
+            {profileState?.consentGranted && profileState.consentGrantedAt &&
+              <Text>授权时间 {new Date(profileState.consentGrantedAt).toLocaleString()}</Text>}
+            {!profileState?.consentGranted && <Button title="继续授权设置" onPress={() => setShowGovernance(false)} />}
+            {governanceError ? <Text accessibilityLiveRegion="polite">{governanceError}</Text> : null}
+            {profileState?.consentGranted && <Button title="撤回 AI 授权" disabled={governanceBusy} onPress={() => {
+              Alert.alert('撤回 AI 授权', '撤回后将立即停止 AI 建议、分析与整理，确认撤回吗？', [
+                { text: '取消', style: 'cancel' },
+                {
+                  text: '确认撤回',
+                  style: 'destructive',
+                  onPress: () => void runGovernance(async signal => {
+                    await revokeConsent(session.token, signal);
+                    if (!signal.aborted) {
+                      setLinkedConversation(undefined);
+                      setShowCognition(false);
+                      setProfileState(previous => previous ? { ...previous, consentGranted: false } : null);
+                    }
+                  }, '撤回授权失败，请检查网络后重试。'),
+                },
+              ]);
+            }} />}
+            <Button title="删除账号" variant="danger" disabled={governanceBusy} onPress={() => {
+              Alert.alert('删除账号', '删除后将立即登出并排入数据清理队列，不可恢复，确认删除账号吗？', [
+                { text: '取消', style: 'cancel' },
+                {
+                  text: '确认删除账号',
+                  style: 'destructive',
+                  onPress: () => void runGovernance(async signal => {
+                    const result = await deleteAccount(session.token, signal);
+                    if (!signal.aborted) {
+                      onSignOut('账号已提交删除并退出登录。', result.receipt);
+                    }
+                  }, '删除账号失败，请检查网络后重试。'),
+                },
+              ]);
+            }} />
+          </View>
+          <RightsRequests session={session} />
+          <Button title="返回" onPress={() => setShowGovernance(false)} />
+        </ScrollView>
+      ) : !profileState ? (
         <View style={styles.page}>
           <Text accessibilityLiveRegion="polite">{loadFailed ? '资料读取失败，请重试。' : '正在读取资料…'}</Text>
           {loadFailed && <Button title="重新读取" onPress={() => {
@@ -207,27 +275,32 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
           <Button title="退出登录" disabled={logoutState === 'busy'} onPress={() => void signOut()} />
         </View>
       ) : setupRequired || editing ? (
-        <ProfileForm
-          key={profileState.policyVersion}
-          token={session.token}
-          state={profileState}
-          onSaved={result => {
-            cancelProfileCheck.current?.();
-            setProfileState(result);
-            setLoadFailed(false);
-            setEditing(false);
-          }}
-          onExpired={() => onSignOut('会话已失效，请重新登录。')}
-          onPolicyChanged={() => {
-            setProfileState(null);
-            setEditing(false);
-            setProfileAttempt(previous => previous + 1);
-          }}
-          exitLabel={setupRequired ? '退出登录' : '取消编辑'}
-          onExit={setupRequired ? () => void signOut() : () => setEditing(false)}
-          exitDisabled={logoutState === 'busy'}
-          exitFailed={logoutState === 'failed'}
-        />
+        <>
+          {setupRequired && <View style={styles.page}>
+            <Button title="数据与隐私管理" onPress={() => setShowGovernance(true)} />
+          </View>}
+          <ProfileForm
+            key={profileState.policyVersion}
+            token={session.token}
+            state={profileState}
+            onSaved={result => {
+              cancelProfileCheck.current?.();
+              setProfileState(result);
+              setLoadFailed(false);
+              setEditing(false);
+            }}
+            onExpired={() => onSignOut('会话已失效，请重新登录。')}
+            onPolicyChanged={() => {
+              setProfileState(null);
+              setEditing(false);
+              setProfileAttempt(previous => previous + 1);
+            }}
+            exitLabel={setupRequired ? '退出登录' : '取消编辑'}
+            onExit={setupRequired ? () => void signOut() : () => setEditing(false)}
+            exitDisabled={logoutState === 'busy'}
+            exitFailed={logoutState === 'failed'}
+          />
+        </>
       ) : showCognition ? (
         <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
       ) : (
@@ -255,42 +328,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 <View style={styles.card}>
                   <Button title="家庭认知" onPress={() => setShowCognition(true)} />
                 </View>
-                <View style={styles.card}>
-                  <Text accessibilityRole="header" style={styles.heading}>数据与隐私管理</Text>
-                  {governanceError ? <Text accessibilityLiveRegion="polite">{governanceError}</Text> : null}
-                  <Button title="撤回 AI 授权" disabled={governanceBusy} onPress={() => {
-                    Alert.alert('撤回 AI 授权', '撤回后将立即停止 AI 建议、分析与整理，确认撤回吗？', [
-                      { text: '取消', style: 'cancel' },
-                      {
-                        text: '确认撤回',
-                        style: 'destructive',
-                        onPress: () => void runGovernance(async signal => {
-                          await revokeConsent(session.token, signal);
-                          if (!signal.aborted) {
-                            setLinkedConversation(undefined);
-                            setShowCognition(false);
-                            setProfileState(previous => previous ? { ...previous, consentGranted: false } : null);
-                          }
-                        }, '撤回授权失败，请检查网络后重试。'),
-                      },
-                    ]);
-                  }} />
-                  <Button title="删除账号" variant="danger" disabled={governanceBusy} onPress={() => {
-                    Alert.alert('删除账号', '删除后将立即登出并排入数据清理队列，不可恢复，确认删除账号吗？', [
-                      { text: '取消', style: 'cancel' },
-                      {
-                        text: '确认删除账号',
-                        style: 'destructive',
-                        onPress: () => void runGovernance(async signal => {
-                          await deleteAccount(session.token, signal);
-                          if (!signal.aborted) {
-                            onSignOut('账号已提交删除并退出登录。');
-                          }
-                        }, '删除账号失败，请检查网络后重试。'),
-                      },
-                    ]);
-                  }} />
-                </View>
+                <Button title="数据与隐私管理" onPress={() => setShowGovernance(true)} />
                 <HealthScreen />
             </ScrollView>
           )}
@@ -321,13 +359,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
 }
 
 export default function App() {
-  const [auth, setAuth] = useState<{ session?: Session; message: string }>({ message: '' });
+  const [auth, setAuth] = useState<{ session?: Session; message: string; receipt?: string }>({ message: '' });
 
   return (
     <SafeAreaProvider>
       {auth.session ? (
-        <PageFrame session={auth.session} onSignOut={message => setAuth(current => current.session === auth.session ? { message } : current)} />
-      ) : <SignIn message={auth.message} onLogin={session => setAuth({ session, message: '' })} />}
+        <PageFrame session={auth.session} onSignOut={(message, receipt) => setAuth(current => current.session === auth.session ? { message, receipt } : current)} />
+      ) : <SignIn message={auth.message} deletionReceipt={auth.receipt} onLogin={session => setAuth({ session, message: '' })} />}
     </SafeAreaProvider>
   );
 }

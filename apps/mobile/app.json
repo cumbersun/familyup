@@ -2,6 +2,7 @@
   "expo": {
     "name": "FamilyUp",
     "slug": "familyup",
+    "scheme": "familyup",
     "platforms": ["android", "ios"],
     "experiments": {
       "reactCompiler": true

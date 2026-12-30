@@ -66,6 +66,7 @@ export type FamilyProfile = {
 export type ProfileState = {
   policyVersion: string;
   consentGranted: boolean;
+  consentGrantedAt?: string;
   profile: FamilyProfile | null;
 };
 
@@ -75,6 +76,7 @@ export async function requestProfile(token: string, signal: AbortSignal, input?:
   const response = await request('/family/profile', input ? 'PUT' : 'GET', signal, input, token);
   const state = await response.json() as ProfileState;
   if (!state || typeof state.policyVersion !== 'string' || typeof state.consentGranted !== 'boolean' ||
+    (state.consentGrantedAt !== undefined && typeof state.consentGrantedAt !== 'string') ||
     (state.profile !== null && (!state.profile || !Number.isInteger(state.profile.ageYears) ||
       typeof state.profile.background !== 'string' ||
       typeof state.profile.personalizedGuidanceAllowed !== 'boolean'))) {

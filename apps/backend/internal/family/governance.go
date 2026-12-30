@@ -2,10 +2,14 @@ package family
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
@@ -37,6 +41,18 @@ func governanceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 		{Method: http.MethodGet, Path: "/family/deletions", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
 			listDeletions(w, r, db, identity.UserID)
 		})},
+		{Method: http.MethodGet, Path: "/family/rights-requests", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+			listRightsRequests(w, r, db, identity.UserID)
+		})},
+		{Method: http.MethodPost, Path: "/family/rights-requests/support", Handler: sessions.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+			submitSupportRequest(w, r, db, identity.UserID)
+		})},
+		{Method: http.MethodPost, Path: "/family/rights-requests/data-copy", Handler: sessions.WithReauthenticatedIdentity(func(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
+			submitRightsRequest(w, r, db, identity.UserID, "data_copy", "all_family_data")
+		})},
+		{Method: http.MethodGet, Path: "/family/account-deletion-status", Handler: func(w http.ResponseWriter, r *http.Request) {
+			accountDeletionStatus(w, r, db)
+		}},
 	}
 }
 
@@ -157,8 +173,8 @@ func revokeConsent(w http.ResponseWriter, r *http.Request, db *sql.DB, userID st
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE familyup.consents SET revoked_at = now()
-		WHERE family_id = $1 AND policy_version = $2 AND revoked_at IS NULL
-	`, familyID, policyVersion); err != nil {
+		WHERE family_id = $1 AND revoked_at IS NULL
+	`, familyID); err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
@@ -245,6 +261,16 @@ func deleteAccount(w http.ResponseWriter, r *http.Request, db *sql.DB, userID st
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
+	receipt := make([]byte, 32)
+	if _, err := rand.Read(receipt); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	digest := sha256.Sum256(receipt)
+	if _, err := tx.ExecContext(ctx, `UPDATE familyup.deletion_ledger SET receipt_hash = $1 WHERE id = $2`, digest[:], ledgerID); err != nil {
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		return
@@ -252,7 +278,44 @@ func deleteAccount(w http.ResponseWriter, r *http.Request, db *sql.DB, userID st
 	httpx.WriteJsonCtx(ctx, w, http.StatusOK, map[string]any{
 		"deleted":  true,
 		"ledgerId": ledgerID,
+		"receipt":  hex.EncodeToString(receipt),
 	})
+}
+
+// A receipt issued during authenticated deletion grants access only to that request's status.
+func accountDeletionStatus(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+	w.Header().Set("Cache-Control", "no-store")
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(token) != 64 {
+		profileError(w, r, http.StatusUnauthorized, "invalid_receipt")
+		return
+	}
+	raw, err := hex.DecodeString(token)
+	if err != nil {
+		profileError(w, r, http.StatusUnauthorized, "invalid_receipt")
+		return
+	}
+	digest := sha256.Sum256(raw)
+	var status string
+	var thirdPartyStatus string
+	err = db.QueryRowContext(r.Context(), `
+		SELECT CASE WHEN ledger.status = 'pending' AND job.status = 'failed' THEN 'failed'
+		            ELSE ledger.status END,
+		       ledger.third_party_status
+		FROM familyup.deletion_ledger ledger
+		LEFT JOIN familyup.jobs job ON job.family_id = ledger.family_id
+			AND job.type = 'cleanup_deletion' AND job.dedupe_key = 'cleanup:' || ledger.id::text
+		WHERE ledger.receipt_hash = $1 AND ledger.target_kind = 'account'
+		  AND ledger.created_at > now() - interval '30 days'
+	`, digest[:]).Scan(&status, &thirdPartyStatus)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		profileError(w, r, http.StatusUnauthorized, "invalid_receipt")
+	case err != nil:
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+	default:
+		httpx.OkJsonCtx(r.Context(), w, map[string]string{"status": status, "thirdPartyStatus": thirdPartyStatus})
+	}
 }
 
 func listDeletions(w http.ResponseWriter, r *http.Request, db *sql.DB, userID string) {
@@ -329,11 +392,15 @@ func ProcessDeletionCleanup(ctx context.Context, db *sql.DB, claim Claim) error 
 		return err
 	}
 
-	if err := applyDeletionEntry(ctx, tx, familyID, userID.String, targetKind, targetID); err != nil {
-		_, _ = tx.ExecContext(ctx, `
-			UPDATE familyup.deletion_ledger SET attempts = attempts + 1, status = 'failed', last_error = $2 WHERE id = $1
-		`, payload.LedgerID, "cleanup_error")
-		return err
+	// Consent was revoked in the request transaction. A delayed cleanup
+	// must preserve any authorization and jobs created after that request.
+	if targetKind != "consent" {
+		if err := applyDeletionEntry(ctx, tx, familyID, userID.String, targetKind, targetID); err != nil {
+			_, _ = tx.ExecContext(ctx, `
+				UPDATE familyup.deletion_ledger SET attempts = attempts + 1, status = 'failed', last_error = $2 WHERE id = $1
+			`, payload.LedgerID, "cleanup_error")
+			return err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, `

@@ -2,9 +2,11 @@ import { Button, Text, TextInput, Landscape, palette, titleFont } from './appear
 import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { DeletionStatus } from './DeletionStatus';
 import { AuthError, login, register, type Session } from './auth';
 
-export function SignIn({ onLogin, message }: { onLogin: (session: Session) => void; message: string }) {
+export function SignIn({ onLogin, message, deletionReceipt }: { onLogin: (session: Session) => void; message: string; deletionReceipt?: string }) {
+  const [showDeletionStatus, setShowDeletionStatus] = useState(Boolean(deletionReceipt));
   const [signup, setSignup] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -56,23 +58,31 @@ export function SignIn({ onLogin, message }: { onLogin: (session: Session) => vo
     <SafeAreaView style={styles.screen}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.screen}>
         <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-          {!signup && <Landscape />}
-          <Text accessibilityRole="header" style={styles.title}>{signup ? '创建账号' : '登录 FamilyUp'}</Text>
-          <Text>账号</Text>
-          <TextInput accessibilityLabel="账号" autoCapitalize="none" autoCorrect={false}
-            autoComplete="username" maxLength={32} editable={!busy} value={username}
-            onChangeText={setUsername} style={styles.input} />
-          <Text>密码</Text>
-          <TextInput accessibilityLabel="密码" secureTextEntry autoCapitalize="none" autoCorrect={false}
-            autoComplete={signup ? 'new-password' : 'current-password'} maxLength={512}
-            editable={!busy} value={password} onChangeText={setPassword} style={styles.input} />
-          {feedback ? <Text accessibilityLiveRegion="polite">{feedback}</Text> : null}
-          <Button variant="primary" title={signup ? '创建账号' : '登录'} onPress={() => void submit()} disabled={busy} />
-          <Button title={signup ? '返回登录' : '注册账号'} disabled={busy} onPress={() => {
-            setSignup(!signup);
-            setPassword('');
-            setFeedback('');
-          }} />
+          {showDeletionStatus ? (
+            <DeletionStatus initialReceipt={deletionReceipt} onExit={() => setShowDeletionStatus(false)} />
+          ) : (
+            <>
+              {!signup && <Landscape />}
+              <Text accessibilityRole="header" style={styles.title}>{signup ? '创建账号' : '登录 FamilyUp'}</Text>
+              <Text>账号</Text>
+              <TextInput accessibilityLabel="账号" autoCapitalize="none" autoCorrect={false}
+                autoComplete="username" maxLength={32} editable={!busy} value={username}
+                onChangeText={setUsername} style={styles.input} />
+              <Text>密码</Text>
+              <TextInput accessibilityLabel="密码" secureTextEntry autoCapitalize="none" autoCorrect={false}
+                autoComplete={signup ? 'new-password' : 'current-password'} maxLength={512}
+                editable={!busy} value={password} onChangeText={setPassword} style={styles.input} />
+              {feedback ? <Text accessibilityLiveRegion="polite">{feedback}</Text> : null}
+              <Button variant="primary" title={signup ? '创建账号' : '登录'} onPress={() => void submit()} disabled={busy} />
+              <Button title={signup ? '返回登录' : '注册账号'} disabled={busy} onPress={() => {
+                setSignup(!signup);
+                setPassword('');
+                setFeedback('');
+              }} />
+              {!signup && <Button title="查询删除状态" disabled={busy} onPress={() => setShowDeletionStatus(true)} />}
+              {!signup && <Text>测试支持由项目维护者受理。登录后可在「数据与隐私管理」提交申请或举报。</Text>}
+            </>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

@@ -13,7 +13,7 @@ export async function revokeConsent(token: string, signal: AbortSignal): Promise
   return response.json();
 }
 
-export async function deleteAccount(token: string, signal: AbortSignal): Promise<{ deleted: boolean; ledgerId: string }> {
+export async function deleteAccount(token: string, signal: AbortSignal): Promise<{ deleted: boolean; ledgerId: string; receipt?: string }> {
   const response = await request('/family/account', 'DELETE', signal, undefined, token);
   return response.json();
 }

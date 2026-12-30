@@ -113,7 +113,7 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request, input credent
 	}
 }
 
-func (s *Service) login(w http.ResponseWriter, r *http.Request, input credentials) {
+func (s *Service) verifyCredentials(w http.ResponseWriter, r *http.Request, input credentials) (string, bool) {
 	var userID string
 	var stored []byte
 	err := s.db.QueryRowContext(r.Context(), "SELECT id, password_hash FROM familyup.users WHERE auth_subject = $1 AND status = 'active'", input.Username).Scan(&userID, &stored)
@@ -121,24 +121,53 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request, input credential
 		stored = make([]byte, passwordRecordSize)
 	} else if err != nil {
 		reject(w, r, http.StatusServiceUnavailable, "unavailable")
-		return
+		return "", false
 	}
 	if len(stored) != passwordRecordSize {
 		reject(w, r, http.StatusInternalServerError, "internal")
-		return
+		return "", false
 	}
 	key, err := passwordKey(input.Password, stored[1:17])
 	if err != nil || subtle.ConstantTimeCompare(key, stored[17:]) != 1 || stored[0] != 1 {
 		reject(w, r, http.StatusUnauthorized, "invalid_credentials")
+		return "", false
+	}
+	return userID, true
+}
+
+// WithReauthenticatedIdentity requires both the live session and credentials for that account.
+func (s *Service) WithReauthenticatedIdentity(next func(http.ResponseWriter, *http.Request, Identity)) http.HandlerFunc {
+	return s.WithIdentity(func(w http.ResponseWriter, r *http.Request, identity Identity) {
+		s.withCredentials(func(w http.ResponseWriter, r *http.Request, input credentials) {
+			if input.Username != identity.Username {
+				reject(w, r, http.StatusUnauthorized, "invalid_credentials")
+				return
+			}
+			userID, verified := s.verifyCredentials(w, r, input)
+			if !verified {
+				return
+			}
+			if userID != identity.UserID {
+				reject(w, r, http.StatusUnauthorized, "invalid_credentials")
+				return
+			}
+			next(w, r, identity)
+		})(w, r)
+	})
+}
+
+func (s *Service) login(w http.ResponseWriter, r *http.Request, input credentials) {
+	userID, verified := s.verifyCredentials(w, r, input)
+	if !verified {
 		return
 	}
 	raw := make([]byte, 32)
-	if _, err = rand.Read(raw); err != nil {
+	if _, err := rand.Read(raw); err != nil {
 		reject(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
 	digest := sha256.Sum256(raw)
-	_, err = s.db.ExecContext(r.Context(), `
+	_, err := s.db.ExecContext(r.Context(), `
 		INSERT INTO familyup.sessions (token_hash, user_id, expires_at)
 		VALUES ($1, $2, now() + interval '24 hours')
 	`, digest[:], userID)

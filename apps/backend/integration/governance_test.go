@@ -95,17 +95,62 @@ func TestDataGovernanceDeletionRevocationAndCleanup(t *testing.T) {
 		map[string]string{"Idempotency-Key": "gov-after-revoke"},
 		map[string]string{"entry": "diary", "text": "撤权后不应允许保存"}, http.StatusForbidden, nil)
 
+	// Rights remain available after withdrawal and stay scoped to the session owner.
+	rightsPath := "/family/rights-requests"
+	copyPath := rightsPath + "/data-copy"
+	credentials := map[string]string{"username": other.username, "password": "fictional-test-password"}
+	owner.call(t, http.MethodPost, copyPath, owner.token, nil, credentials, http.StatusUnauthorized, nil)
+	credentials["username"] = owner.username
+	owner.call(t, http.MethodPost, copyPath, owner.token, nil, credentials, http.StatusCreated, nil)
+	owner.call(t, http.MethodPost, rightsPath+"/support", owner.token, nil,
+		map[string]string{"kind": "report", "detail": "虚构举报"}, http.StatusCreated, nil)
+	var requests []struct{ Kind, Status string }
+	other.call(t, http.MethodGet, rightsPath, other.token, nil, nil, http.StatusOK, &requests)
+	if len(requests) != 0 {
+		t.Fatal("other family can access rights requests")
+	}
+	owner.call(t, http.MethodGet, rightsPath, owner.token, nil, nil, http.StatusOK, &requests)
+	if len(requests) != 2 || requests[0].Status != "submitted" || requests[1].Kind != "data_copy" {
+		t.Fatalf("unexpected rights requests: %+v", requests)
+	}
+
+	// Reauthorization must survive a delayed cleanup task for the previous authorization.
+	owner.call(t, http.MethodPut, "/family/profile", owner.token, nil,
+		map[string]any{"consentVersion": "sp001-profile-v1", "ageYears": 4}, http.StatusOK, nil)
+	withdrawal, err := queue.Claim(t.Context(), "gov-worker")
+	if err != nil || withdrawal.Type != "cleanup_deletion" {
+		t.Fatalf("could not claim consent cleanup: %v (%s)", err, withdrawal.Type)
+	}
+	if err := family.ProcessDeletionCleanup(t.Context(), db, withdrawal); err != nil {
+		t.Fatal(err)
+	}
+	var profile struct{ ConsentGranted bool }
+	owner.call(t, http.MethodGet, "/family/profile", owner.token, nil, nil, http.StatusOK, &profile)
+	if !profile.ConsentGranted {
+		t.Fatal("delayed withdrawal task revoked the new authorization")
+	}
+	owner.call(t, http.MethodGet, "/sources/"+diary.ID, owner.token, nil, nil, http.StatusNotFound, nil)
+
 	// 4. Delete account -> revokes session immediately, worker purges family while keeping ledger.
 	var delAccountRes struct {
 		Deleted  bool   `json:"deleted"`
 		LedgerID string `json:"ledgerId"`
+		Receipt  string `json:"receipt"`
 	}
 	owner.call(t, http.MethodDelete, "/family/account", owner.token, nil, nil, http.StatusOK, &delAccountRes)
-	if !delAccountRes.Deleted || delAccountRes.LedgerID == "" {
-		t.Fatalf("unexpected delete account response: %+v", delAccountRes)
+	if !delAccountRes.Deleted || delAccountRes.LedgerID == "" || delAccountRes.Receipt == "" {
+		t.Fatal("delete account did not return a ledger ID and receipt")
 	}
 	// Session must be invalidated immediately (401).
 	owner.call(t, http.MethodGet, "/family", owner.token, nil, nil, http.StatusUnauthorized, nil)
+
+	statusPath := "/family/account-deletion-status"
+	other.call(t, http.MethodGet, statusPath, other.token, nil, nil, http.StatusUnauthorized, nil)
+	var receiptStatus struct{ Status string }
+	owner.call(t, http.MethodGet, statusPath, delAccountRes.Receipt, nil, nil, http.StatusOK, &receiptStatus)
+	if receiptStatus.Status != "pending" {
+		t.Fatalf("unexpected deletion status before cleanup: %s", receiptStatus.Status)
+	}
 
 	// Process account cleanup job.
 	accountCleaned := false
@@ -126,6 +171,11 @@ func TestDataGovernanceDeletionRevocationAndCleanup(t *testing.T) {
 	}
 	if !accountCleaned {
 		t.Fatal("expected account cleanup_deletion job to run")
+	}
+
+	owner.call(t, http.MethodGet, statusPath, delAccountRes.Receipt, nil, nil, http.StatusOK, &receiptStatus)
+	if receiptStatus.Status != "completed" {
+		t.Fatalf("unexpected deletion status after cleanup: %s", receiptStatus.Status)
 	}
 
 	// Verify family rows are purged while deletion_ledger retains completed audit record.

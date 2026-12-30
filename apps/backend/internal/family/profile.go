@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
@@ -24,9 +25,10 @@ type profile struct {
 }
 
 type profileState struct {
-	PolicyVersion  string   `json:"policyVersion"`
-	ConsentGranted bool     `json:"consentGranted"`
-	Profile        *profile `json:"profile"`
+	PolicyVersion    string     `json:"policyVersion"`
+	ConsentGranted   bool       `json:"consentGranted"`
+	ConsentGrantedAt *time.Time `json:"consentGrantedAt,omitempty"`
+	Profile          *profile   `json:"profile"`
 }
 
 type profileInput struct {
@@ -57,18 +59,23 @@ func profileRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 func readProfile(ctx context.Context, db jobStore, userID string) (profileState, error) {
 	state := profileState{PolicyVersion: policyVersion}
 	var years sql.NullInt64
+	var grantedAt sql.NullTime
 	var background sql.NullString
 	err := db.QueryRowContext(ctx, `
-		SELECT c.id IS NOT NULL,
+		SELECT c.id IS NOT NULL, c.granted_at,
 		       p.age_years + extract(year FROM age((now() AT TIME ZONE f.timezone)::date, p.age_as_of))::integer,
 		       p.background
 		FROM familyup.families f
 		LEFT JOIN familyup.consents c ON c.family_id = f.id AND c.policy_version = $2 AND c.revoked_at IS NULL
 		LEFT JOIN familyup.profiles p ON p.family_id = f.id AND c.id IS NOT NULL
 		WHERE f.owner_id = $1 AND f.status = 'active'
-	`, userID, policyVersion).Scan(&state.ConsentGranted, &years, &background)
+	`, userID, policyVersion).Scan(&state.ConsentGranted, &grantedAt, &years, &background)
 	if err != nil {
 		return state, err
+	}
+	if grantedAt.Valid {
+		granted := grantedAt.Time.UTC()
+		state.ConsentGrantedAt = &granted
 	}
 	if years.Valid {
 		value := int(years.Int64)
