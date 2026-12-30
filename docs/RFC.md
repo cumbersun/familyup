@@ -1,7 +1,7 @@
 ---
 id: rfc-family-growth-001
 type: rfc
-version: '0.3'
+version: '0.4'
 status: draft
 scope: [mvp, advisor, diary, cognition, scientific-knowledge, safety]
 related: [PRODUCT-DISCOVERY.md, PRD.md, SCIENCE.md, EVIDENCE.md, VALIDATION.md]
@@ -16,11 +16,11 @@ invariants:
   - INV-T07: 不扩大 PRD MVP 范围，不生成诊断、评分、主动推送或独立计划
 author: AI-assisted
 created: 2026-12-28
-updated: 2026-12-29
+updated: 2026-12-30
 ---
-# 家庭成长 App · 技术设计 RFC v0.3
+# 家庭成长 App · 技术设计 RFC v0.4
 
-依据 PRD v0.4、Discovery PD-001～037、SCIENCE v0.3（GP-01～10、SA-01～10）及 EVIDENCE v0.1（S01～43）。TD-001～005 已由用户确认；具体库、供应商及执行参数仍为实施建议。本轮同步上游文档，不声明已实现或已通过安全评审。
+依据 PRD v0.8、Discovery PD-001～037、SCIENCE v0.4（GP-01～10、SA-01～10）及 EVIDENCE v0.1（S01～43）。TD-001～005 已由用户确认；具体库、供应商及执行参数仍为实施建议。本轮同步上游文档，不声明已实现或已通过安全评审。
 
 ## 1. 技术决策
 
@@ -64,7 +64,7 @@ Go API Server 与 Go Worker 共用业务及数据访问层；React + TypeScript 
 | sources | id, family_id, kind(message/diary/profile/correction), current_revision, status, created_at；统一来源身份 |
 | source_revisions | family_id, source_id, revision, text/payload, occurred_from?, occurred_to?, precision, input_seq, dependency_refs[]；唯一(source_id,revision)，撤回后禁止读取旧版本正文 |
 | messages | id, family_id, conversation_id, role, source_id?（仅家长消息）, reply_to?, content?（AI输出）, status, request_key, context_epoch, provenance；同一请求键唯一 |
-| diaries | id, family_id, source_id unique, title?, analysis_status, analysis_revision?, analysis_text?, analysis_provenance, created_at |
+| diaries | id, family_id, source_id unique, title?, analysis_status, analysis_revision?, analysis_text?, analysis_provenance, safety_check_status, risk_result, delivery_status, safety_source_revision, created_at |
 | growth_events | id, family_id, subject, type, domains[], description, occurred_from?, occurred_to?, precision, status, possible_duplicate_of?, revision, input_seq |
 | event_sources | family_id, event_id, source_id, source_revision；唯一关联，不能指向 AI 消息 |
 | cognition_versions | id, family_id, version, markdown, manifest_json, source_watermark, built_epoch, schema_version, created_at；唯一(family_id,version) |
@@ -85,7 +85,7 @@ Go API Server 与 Go Worker 共用业务及数据访问层；React + TypeScript 
 | 认知版本 | candidate → published 或 discarded；published 可部分失效；旧版本仅受限审计，不作为当前上下文 |
 | 纠错 | pending → effective / needs_clarification / failed；明确纠正先事务生效，重建状态独立；失败不宣称成功 |
 | 任务 | queued → running → succeeded / queued（退避重试）/ failed / cancelled；租约超时可重新领取 |
-| 家庭 | active → deleting → deleted；deleting 即禁止访问和新任务 |
+| 家庭 | active → deleting → deleted；deleting 即禁止普通业务访问和新业务任务，保留身份核验后的删除状态、权利及支持入口 |
 
 ## 5. 原文、咨询、日记与事件
 
@@ -261,3 +261,13 @@ Agent 自主决定搜索路径；仅内部知识库，禁止任意路径、shell
 5. 端到端验收、对照评测、部署及安全合规评审。
 
 待确认：登录与供应商、部署地区、数据保留和成本目标、知识审查责任人。无需在当前阶段引入复杂 Agent Runtime、独立记忆平台、向量数据库或微服务。VALIDATION v0.3 已同步；技术实现变更需记录替代关系，不覆盖 TD-001 历史。
+
+
+## 13. PRD v0.8 MVP 契约同步
+
+- 启动路由遵循 PRD §7；权利入口不依赖 AI 授权、年龄或权益。撤权事务递增 invalidation_epoch，取消受影响任务；重新授权不恢复撤回来源、删除数据或旧认知，重建后才使用受影响投影。发布前复核来源版本、授权和 epoch。
+- 日记安全执行状态、风险结果、交付状态独立，绑定来源版本；普通分析发布须风险结果允许、完整输出检查通过及授权复核。原文保存独立。未知/失败不发布普通建议；离开不标已展示。
+- 年龄基准区分已满周岁、估计年龄、出生年月；精度不足仅限制依赖年龄的指导，保留低风险通用指导及权利。具体上下界待确认。
+- PG-16 补充观察写入新来源而非 corrections 覆盖旧事实；取消回复保留原文。数据副本及举报必要渠道上线前明确身份核验、责任人和流程。
+- 后续 L1/L2/P 仅保留 PRD 契约，不提前实施表或服务；儿童语音完整检查后播放、共享上下文生成前隔离为未来专项 RFC 门槛。
+- 新增回归引用 PRD §11.2、AT-29～32，执行记录归 VALIDATION；尚未运行。

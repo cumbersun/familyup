@@ -1,7 +1,7 @@
 ---
 id: science-family-growth-001
 type: science
-version: '0.3'
+version: '0.4'
 status: draft
 scope: [mvp, children-3-6, parent-advisor, growth-diary, family-cognition, scientific-safety]
 related: [PRODUCT-DISCOVERY.md, PRD.md, EVIDENCE.md, RFC.md, VALIDATION.md]
@@ -16,12 +16,12 @@ invariants:
   - 'SCI-07: 所有成长认知必须可纠正；撤回或纠正的依据不可继续当事实使用'
 author: AI-assisted
 created: 2026-12-28
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 家庭成长 App · 科学设计与教育指导规范
 
-> 依据 PRODUCT-DISCOVERY.md PD-001～037、PRD.md v0.3 和 [EVIDENCE.md](EVIDENCE.md)（S01～S43、EC-01～12）。本文将既有研究转为产品科学约束、候选成长模型及AI行为规范，**不宣称本产品已经过科学有效性验证**。具体领域、规则及示例属于 AI 提议的设计基线，待用户定稿与专业审查，不自行新增 Accepted 决策或扩大 MVP。研究数据与原始链接仅维护于 EVIDENCE，减少重复。
+> 依据 PRODUCT-DISCOVERY.md PD-001～037、PRD.md v0.8 和 [EVIDENCE.md](EVIDENCE.md)（S01～S43、EC-01～12）。本文将既有研究转为产品科学约束、候选成长模型及AI行为规范，**不宣称本产品已经过科学有效性验证**。具体领域、规则及示例属于 AI 提议的设计基线，待用户定稿与专业审查，不自行新增 Accepted 决策或扩大 MVP。研究数据与原始链接仅维护于 EVIDENCE，减少重复。
 
 ## 1. 科学定位与目标
 
@@ -321,3 +321,8 @@ MVP 不使用向量数据库、Embedding；Agent 自主搜索、阅读内部精�
 维护：证据变动先更新 EVIDENCE（研究ID与EC命题）；若影响指导原则或规范，更新对应GP、SA、领域及PRD映射，说明是研究修正还是产品取舍。专业审核前标记draft，保持原研究标题、链接、适用人群和限制可追溯。上线前完成全部安全、隐私、科学可靠性必需审查。
 
 本轮仅同步产品科学使用规范，不修改 S01–43 的研究结论；专业审核及授权仍未完成。
+
+
+## 11. PRD v0.8 同步边界
+
+领域编号沿用 §3 的 C01–08、P01–06、F01–04（领域命名空间，非 PRD 功能编号）。年龄基准及精度不足按 PRD F01 限制依赖年龄的建议，保留低风险通用指导；精确适龄上下界待专业确认，不将产品目标年龄视为所有研究的适用区间。日记普通建议须完成风险及输出检查才发布；补充观察与纠错分离，重新授权不恢复失效依据。儿童直接互动不属于本规范已覆盖的 MVP；未来须专项科学、安全、照护及语音发布审核，不外推家长干预证据。无新增研究或有效性结论。

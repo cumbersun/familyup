@@ -13,7 +13,7 @@ const mobileConfig = fixupConfigRules(expoConfig).map(config => {
 });
 
 export default defineConfig(
-  globalIgnores(['**/.expo/**', '**/dist/**', '**/coverage/**']),
+  globalIgnores(['**/.expo/**', '**/dist/**', '**/coverage/**', 'docs/家庭成长原型/**']),
   {
     files: ['apps/mobile/**/*.{js,ts,tsx}'],
     extends: mobileConfig,

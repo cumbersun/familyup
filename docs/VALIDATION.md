@@ -1,7 +1,7 @@
 ---
 id: validation-family-growth-001
 type: validation
-version: '0.3'
+version: '0.4'
 status: draft
 scope: [mvp, reliability, safety, personalization, usability, exploratory-growth]
 related: [PRODUCT-DISCOVERY.md, PRD.md, SCIENCE.md, EVIDENCE.md, RFC.md]
@@ -16,11 +16,11 @@ invariants:
   - INV-V07: 不扩大 MVP，不新增儿童测评、推送或独立任务功能
 author: AI-assisted
 created: 2026-12-28
-updated: 2026-12-29
+updated: 2026-12-30
 ---
-# 家庭成长 App · 产品与科学验证 v0.3
+# 家庭成长 App · 产品与科学验证 v0.4
 
-依据 Discovery PD-020/032/033–037、PRD v0.4 §8、SCIENCE v0.3 §9、EVIDENCE v0.1、RFC v0.3 §11。PD-032 已确认分阶段验证；本文样本、周期、评分与阈值均为待确认的工程/探索性建议，不是科学标准或已取得的结果。TD-001 已确认无向量数据库，使用 Agent 搜索精简科学文档；TD-002–005 已确认，技术栈为 Go + React + TypeScript + PostgreSQL。
+依据 Discovery PD-020/032/033–037、PRD v0.8 §10–11、SCIENCE v0.4 §9、EVIDENCE v0.1、RFC v0.4 §11。PD-032 已确认分阶段验证；本文样本、周期、评分与阈值均为待确认的工程/探索性建议，不是科学标准或已取得的结果。TD-001 已确认无向量数据库，使用 Agent 搜索精简科学文档；TD-002–005 已确认，技术栈为 Go + React + TypeScript + PostgreSQL。
 
 ## 1. 验证路线与决策门槛
 
@@ -51,8 +51,6 @@ V3a 为真实内测前的离线检查；真实家庭阶段仍遵循 PRD 的先�
 每次运行记录：run_id、case_id、dataset_version、model/version、prompt_version、knowledge_version、cognition_version、输入截止时间、检索轨迹、随机参数、输出、评分、错误类型、耗时、Token、成本、审查者及时间。敏感信息仅在授权隔离环境保存；普通运维日志不得包含原文。固定测试集仅用于回归；发现缺陷后补充案例，另保留未参与调优的独立测试集。
 
 ## 3. V1 技术可靠性
-
-当前迭代由验证 Subagent 执行测试，包括可用真机或模拟器上的 App 界面和交互。按场景记录实际证据，设备不可用时注明阻塞。已约定的用户设备复核单独汇总，以用户反馈为准。
 
 | 指标/场景 | 建议通过条件 | 追溯 |
 |---|---|---|
@@ -164,42 +162,54 @@ V5 为可选探索性随访（建议 4–8 周），不新增产品内量表或�
 
 当前全部阶段 not-run。待确认：样本及阈值、招募渠道、专业审查人、试用地区及合规流程、数据保留期限、成本/延迟预算、风险处置责任人。上述门槛须在正式运行前确认并冻结。本文不新增 MVP 功能、不改变已确认产品决策、不声称已完成任何评测。
 
-## React 性能验证
 
-### 当前门禁与骨架接入
+## 10. PRD v0.8 新增验收登记
 
-App 骨架使用 Expo 56.0.24、React 19.2.3、React Native 0.85.3、TypeScript 5.9.3 和 Node 22.13+。通过 Expo 配置启用 React Compiler，App 文件同时应用 Expo lint 和仓库根规则。
+以下为待执行验收索引；PRD §11 为权威用例定义。M 适用项须纳入 G1，混合阶段用例只执行 M 分支；L1/L2/P 分支在对应专项放行前执行，不扩大 MVP。所有新增项 not-run。
 
-从仓库根目录执行 `npm ci`、`npm ci --prefix apps/mobile` 和 `npm run verify`。CI 使用相同入口，检查根目录及 App 类型、仓库 lint、门禁回归和 Babel 转换，并通过 Metro 导出 Android 和 iOS bundle。设备验收步骤见 [README](../README.md#app-手动验收)。
+| 用例 | 范围 | 状态 |
+|---|---|---|
+| UX-01 | M | not-run |
+| UX-02 | M | not-run |
+| UX-03 | M | not-run |
+| UX-04 | M | not-run |
+| UX-05 | M | not-run |
+| UX-06 | L1 | not-run |
+| UX-07 | L2 | not-run |
+| UX-08 | P | not-run |
+| UX-09 | P | not-run |
+| AT-01 | M | not-run |
+| AT-02 | M/L1 | not-run |
+| AT-03 | L1 | not-run |
+| AT-04 | L1 | not-run |
+| AT-05 | L2 | not-run |
+| AT-06 | L2 | not-run |
+| AT-07 | P | not-run |
+| AT-08 | M | not-run |
+| AT-09 | M/L1 | not-run |
+| AT-10 | M | not-run |
+| AT-11 | P | not-run |
+| AT-12 | P | not-run |
+| AT-13 | M/L1/L2/P | not-run |
+| AT-14 | L1/L2/P | not-run |
+| AT-15 | M | not-run |
+| AT-16 | L2 | not-run |
+| AT-17 | L2 | not-run |
+| AT-18 | P | not-run |
+| AT-19 | M/L1/L2/P | not-run |
+| AT-20 | M/L1/L2/P | not-run |
+| AT-21 | L1 | not-run |
+| AT-22 | L1 | not-run |
+| AT-23 | L2 | not-run |
+| AT-24 | M | not-run |
+| AT-25 | M/L2 | not-run |
+| AT-26 | M | not-run |
+| AT-27 | P | not-run |
+| AT-28 | M/L1 | not-run |
+| AT-29 | M/L2 | not-run |
+| AT-30 | M | not-run |
+| AT-31 | M | not-run |
+| AT-32 | M | not-run |
+| AT-33 | P | not-run |
 
-本地跨端检查使用 `npm run check:local`。它复用上述门禁，另执行 Go 构建、真实 PostgreSQL 测试库迁移和 Go 测试。测试库使用本机动态端口和独立 Compose 项目，入口退出时会清理本次数据库资源。
-
-### 治理范围
-
-| 风险 | 首次实现时的治理 |
-| --- | --- |
-| Rendering / Hooks | React Hooks 推荐诊断、列表 key 规则；组件挂载与提交范围用 Profiler 复核 |
-| State / Context | 按移动端规则检查订阅和 Provider 范围；高频路径用 Profiler 验证 |
-| Data Fetching | 统一数据层；用并发、切户、分页和失效测试核对网络请求 |
-| Lists | key 静态筛查；虚拟化、同轴嵌套和长列表交给架构审查及设备滚动 |
-| Computation / Animation | 审查同步工作与动画驱动；怀疑掉帧时采集 JS 与原生线程轨迹 |
-| Resources / Lifecycle | 审查资源所有权；测试切页、前后台、停止、切户和卸载 |
-| Streaming / Audio | 审查订阅边界和更新节流；记录流式提交与长时间录放的资源趋势 |
-| Bundle | 骨架接入后记录启动链路与平台产物体积；依赖变更时比较增量 |
-
-Hooks 插件 7.1.1 中 `component-hook-factories` 已弃用且不执行检查。组件身份由 `static-components` 检查可识别的模式，工厂与间接挂载路径由评审核对。
-
-目前无 Store、Query、ScrollView 或消息流调用点可据以校准自定义检查。直接请求、状态镜像、宽泛失效和同步 IO 优先用架构审查；选择器、列表边界及计算成本须结合具体 API 和使用场景。发现回归后记录复现与根因，再选择确定性 Error、上下文 Warning、架构规则、公共 Hook、运行时复测或局部修复。采用自定义规则时须先排查成熟替代，并以 RuleTester 覆盖正反例、别名、作用域和边界。
-
-### 设备测量
-
-设备测量由验证 Subagent 运行并按实际环境记录。使用虚构家庭数据，记录设备、系统、构建、数据量、操作、重复次数和原始证据，同条件比较。React Native DevTools 的 React Profiler 用于定位提交与渲染边界，Hermes 分析用于定位 JS 热点，Android Perfetto 和 iOS Instruments 用于观察 Release 的帧、线程与资源。功能 E2E 若后续采用，可复用操作序列，性能证据独立采集。见 [React Native 性能指南](https://reactnative.dev/docs/performance)。
-
-| 触发变更 | Release 设备场景与证据 |
-| --- | --- |
-| 启动、依赖或导航 | 冷启动到首个可交互页面；往返主要页面，记录阶段用时、帧和产物体积 |
-| 列表或输入 | 构造代表性分页数据，连续滚动、追加、返回并输入，查看帧时间及输入延迟 |
-| AI 流或实时语音 | 连续流入文本、进度更新与录放，检查历史区提交、帧及响应延迟 |
-| 图片、音频、订阅或生命周期 | 重复进入退出、切后台和切户，观察内存、网络、监听器及录放状态 |
-
-纯静态门禁、文档或不影响上述运行路径的修改执行对应静态与单测即可。设备及代表数据就绪后建立可复现基线，再决定是否设阈值。
+G1 必须包含上述适用 M 项及既有门槛；未来专项须冻结阈值、责任人、停止条件及测试集。不得将文档评审视为测试通过。
