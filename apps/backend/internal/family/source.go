@@ -26,6 +26,7 @@ var (
 )
 
 type sourceBody struct {
+	Title        string `json:"title,omitempty"`
 	Text         string `json:"text"`
 	OccurredFrom string `json:"occurredFrom,omitempty"`
 	OccurredTo   string `json:"occurredTo,omitempty"`
@@ -47,7 +48,8 @@ type sourceCreate struct {
 
 type sourceEdit struct {
 	sourceBody
-	ExpectedRevision int64 `json:"expectedRevision"`
+	Title            *string `json:"title"`
+	ExpectedRevision int64   `json:"expectedRevision"`
 }
 
 type sourceAction func(http.ResponseWriter, *http.Request, *sql.Tx, string, string)
@@ -79,6 +81,7 @@ func withSourceFamily(db *sql.DB, sessions *auth.Service, next sourceAction) htt
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
 		}
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
@@ -120,7 +123,7 @@ func decodeSource(r *http.Request, target any) bool {
 
 func (body sourceBody) valid() bool {
 	if strings.TrimSpace(body.Text) == "" || utf8.RuneCountInString(body.Text) > 16000 ||
-		strings.ContainsRune(body.Text, 0) {
+		strings.ContainsRune(body.Text, 0) || strings.ContainsRune(body.Title, 0) {
 		return false
 	}
 	if body.OccurredFrom == "" && body.OccurredTo == "" {
@@ -132,7 +135,7 @@ func (body sourceBody) valid() bool {
 }
 
 const sourceProjection = `s.id, s.reporter_id, CASE s.kind WHEN 'diary' THEN 'diary' ELSE 'advisor' END,
-	       r.revision, r.body, coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, ''), r.saved_at`
+	       r.revision, r.body, r.title, coalesce(r.occurred_from::text, ''), coalesce(r.occurred_to::text, ''), r.saved_at`
 
 const sourceFrom = `
 	FROM familyup.sources s JOIN familyup.source_revisions r
@@ -158,7 +161,7 @@ func readSource(row *sql.Row) (sourceRecord, error) {
 
 func scanSource(row interface{ Scan(...any) error }) (sourceRecord, error) {
 	var record sourceRecord
-	err := row.Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text,
+	err := row.Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text, &record.Title,
 		&record.OccurredFrom, &record.OccurredTo, &record.SavedAt)
 	return record, err
 }
@@ -183,10 +186,10 @@ func insertRevision(ctx context.Context, tx *sql.Tx, familyID string, record *so
 			UPDATE familyup.families SET input_seq = input_seq + 1 WHERE id = $1
 			RETURNING input_seq
 		)
-		INSERT INTO familyup.source_revisions (family_id, source_id, revision, body, occurred_from, occurred_to, input_seq)
-		SELECT $1, $2, $3, $4, nullif($5, '')::date, nullif($6, '')::date, input_seq FROM advance
+		INSERT INTO familyup.source_revisions (family_id, source_id, revision, body, occurred_from, occurred_to, input_seq, title)
+		SELECT $1, $2, $3, $4, nullif($5, '')::date, nullif($6, '')::date, input_seq, $7 FROM advance
 		RETURNING saved_at
-	`, familyID, record.ID, record.Revision, record.Text, record.OccurredFrom, record.OccurredTo).Scan(&record.SavedAt)
+	`, familyID, record.ID, record.Revision, record.Text, record.OccurredFrom, record.OccurredTo, record.Title).Scan(&record.SavedAt)
 }
 
 func extractJobType(entry string) string {
@@ -216,7 +219,7 @@ func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, 
 	var input sourceCreate
 	key := r.Header.Get("Idempotency-Key")
 	if !sourceKey.MatchString(key) || !decodeSource(r, &input) || !input.valid() ||
-		(input.Entry != "advisor" && input.Entry != "diary") {
+		(input.Entry != "advisor" && input.Entry != "diary") || (input.Entry == "advisor" && input.Title != "") {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
@@ -308,7 +311,8 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 		return
 	}
 	var input sourceEdit
-	if !decodeSource(r, &input) || !input.valid() || input.ExpectedRevision < 1 {
+	if !decodeSource(r, &input) || !input.valid() || input.ExpectedRevision < 1 ||
+		(input.Title != nil && strings.ContainsRune(*input.Title, 0)) {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
@@ -317,6 +321,14 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 	if err != nil {
 		writeSource(w, r, tx, http.StatusOK, record, err)
 		return
+	}
+	input.sourceBody.Title = record.Title
+	if input.Title != nil {
+		if record.Entry != "diary" {
+			profileError(w, r, http.StatusBadRequest, "invalid_input")
+			return
+		}
+		input.sourceBody.Title = *input.Title
 	}
 	if record.sourceBody == input.sourceBody &&
 		(input.ExpectedRevision == record.Revision || input.ExpectedRevision == record.Revision-1) {

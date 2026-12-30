@@ -115,7 +115,7 @@ func saveSupplementalObservation(w http.ResponseWriter, r *http.Request, tx *sql
 		BlockID string `json:"blockId"`
 	}
 	key := r.Header.Get("Idempotency-Key")
-	if !sourceKey.MatchString(key) || !decodeSource(r, &input) || !sourceID.MatchString(input.BlockID) || !input.valid() {
+	if !sourceKey.MatchString(key) || !decodeSource(r, &input) || !sourceID.MatchString(input.BlockID) || !input.valid() || input.Title != "" {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}

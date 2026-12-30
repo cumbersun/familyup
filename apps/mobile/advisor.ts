@@ -16,8 +16,8 @@ export async function listConversations(token: string, signal: AbortSignal, befo
   return response.json();
 }
 
-export async function createConversation(token: string, signal: AbortSignal, key: string): Promise<Conversation> {
-  const response = await request(advisorPath, 'POST', signal, undefined, token, key);
+export async function createConversation(token: string, signal: AbortSignal, key: string, title: string): Promise<Conversation> {
+  const response = await request(advisorPath, 'POST', signal, { title }, token, key);
   return response.json();
 }
 

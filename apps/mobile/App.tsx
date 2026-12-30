@@ -1,4 +1,4 @@
-import { Button, Text, palette, titleFont } from './appearance';
+import { Button, confirmDiscard, Text, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, BackHandler, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -9,7 +9,7 @@ import { RightsRequests } from './RightsRequests';
 import { SignIn } from './SignIn';
 import { AdvisorScreen } from './AdvisorScreen';
 import type { Conversation } from './advisor';
-import { confirmDiscard, DiaryScreen } from './DiaryScreen';
+import { DiaryScreen } from './DiaryScreen';
 import { CognitionScreen } from './CognitionScreen';
 import { deleteAccount, revokeConsent } from './governance';
 
@@ -179,6 +179,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [tab, setTab] = useState<Tab>('advisor');
   const [linkedConversation, setLinkedConversation] = useState<Conversation>();
   const [diaryDirty, setDiaryDirty] = useState(false);
+  const [advisorDirty, setAdvisorDirty] = useState(false);
   const [showCognition, setShowCognition] = useState(false);
   const [showGovernance, setShowGovernance] = useState(false);
   useEffect(() => {
@@ -305,10 +306,19 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
       ) : (
         <>
-          {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed} initialConversation={linkedConversation} />}
-          {tab === 'journal' && <DiaryScreen token={session.token} onDirtyChange={setDiaryDirty}
-            onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
-            onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />}
+          {tab === 'advisor' && <AdvisorScreen token={session.token} guidanceAllowed={guidanceAllowed}
+            initialConversation={linkedConversation} onDirtyChange={setAdvisorDirty}
+            onReturnToDiary={linkedConversation ? () => {
+              setLinkedConversation(undefined);
+              setTab('journal');
+            } : undefined} />}
+          {(tab === 'journal' || linkedConversation) && (
+            <View style={tab === 'journal' ? styles.content : styles.hidden}>
+              <DiaryScreen token={session.token} suspended={tab !== 'journal'} onDirtyChange={setDiaryDirty}
+                onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
+                onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />
+            </View>
+          )}
           {tab === 'profile' && (
             <ScrollView key={tab} style={styles.content} contentContainerStyle={styles.page}>
                 <Text accessibilityRole="header" style={styles.title}>
@@ -348,7 +358,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 onPress={() => {
                   if (item.id === tab) return;
                   const switchTab = () => { setLinkedConversation(undefined); setTab(item.id); };
-                  if (diaryDirty) confirmDiscard(switchTab);
+                  if (diaryDirty || advisorDirty) confirmDiscard(switchTab);
                   else switchTab();
                 }}
               >
@@ -379,6 +389,7 @@ export default function App() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.canvas },
   content: { flex: 1 },
+  hidden: { display: 'none' },
   page: { padding: 24, gap: 20 },
   title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
   heading: { color: palette.ink, fontSize: 18, fontWeight: '600' },

@@ -5,6 +5,7 @@ export type DiaryEntry = {
   id: string;
   revision: number;
   text: string;
+  title?: string;
   occurredFrom?: string;
   occurredTo?: string;
   savedAt: string;
@@ -25,11 +26,12 @@ export async function saveDiary(
   token: string,
   signal: AbortSignal,
   text: string,
+  title: string,
   date: string,
   existing: DiaryEntry | null,
   key: string,
 ): Promise<DiaryEntry> {
-  const body = { text, occurredFrom: date, occurredTo: existing?.occurredFrom === date ? existing.occurredTo ?? date : date };
+  const body = { text, title, occurredFrom: date, occurredTo: existing?.occurredFrom === date ? existing.occurredTo ?? date : date };
   const response = existing
     ? await request('/sources/' + existing.id, 'PATCH', signal, { ...body, expectedRevision: existing.revision }, token)
     : await request('/sources', 'POST', signal, { ...body, entry: 'diary' }, token, key);

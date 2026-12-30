@@ -1,5 +1,5 @@
-import { Button, Text, TextInput, Landscape, palette, titleFont } from './appearance';
-import { useEffect, useRef, useState } from 'react';
+import { Button, confirmDiscard, Text, TextInput, Landscape, palette, titleFont } from './appearance';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
 import {
   cancelReply, createConversation, listConversations, listMessages, requestReply, saveMessage,
@@ -14,27 +14,34 @@ function requestKey() {
 }
 
 export function AdvisorScreen({
-  token, guidanceAllowed, initialConversation,
+  token, guidanceAllowed, initialConversation, onReturnToDiary, onDirtyChange,
 }: {
   token: string;
   guidanceAllowed: boolean;
   initialConversation?: Conversation;
+  onReturnToDiary?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [active, setActive] = useState<Conversation | null>(initialConversation ?? null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [reload, setReload] = useState(0);
   const [draft, setDraft] = useState('');
+  const [title, setTitle] = useState('');
   const [feedbackFor, setFeedbackFor] = useState<string>();
   const [shownSource, setShownSource] = useState<{ messageId: string; text: string; revision: number }>();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
+  const [moreConversations, setMoreConversations] = useState(false);
+  const [listOffset, setListOffset] = useState(0);
+  const scrollOffset = useRef(0);
+  const listLoaded = useRef(false);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
   const cancelling = useRef<AbortController | null>(null);
   const [generation, setGeneration] = useState<{ id: string; key: string }>();
-  const createKey = useRef<string | undefined>(undefined);
+  const createRequest = useRef<{ title: string; key: string } | undefined>(undefined);
   const draftRequest = useRef<{ text: string; key: string; feedbackFor?: string } | null>(null);
   const activeId = active?.id;
 
@@ -58,15 +65,24 @@ export function AdvisorScreen({
             setMessages(result);
             setHasMore(result.length === 30);
           }
-        } else {
+        } else if (!listLoaded.current) {
           const result = await listConversations(token, controller.signal);
           if (!controller.signal.aborted) {
             setConversations(result);
-            setHasMore(result.length === 30);
+            setMoreConversations(result.length === 30);
+            listLoaded.current = true;
           }
         }
-      } catch {
-        if (!controller.signal.aborted) setError('读取失败，请重试。');
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          if (failure instanceof AuthError && [401, 403, 404].includes(failure.status)) {
+            setMessages([]);
+            if (!activeId) setConversations([]);
+            setError('当前无法访问此咨询。请检查登录和授权状态，或返回顾问。');
+          } else {
+            setError('读取失败，请重试。');
+          }
+        }
       } finally {
         clearTimeout(timeout);
         if (!controller.signal.aborted) setLoading(false);
@@ -80,6 +96,7 @@ export function AdvisorScreen({
   }, [activeId, reload, token]);
 
   function openConversation(item: Conversation | null) {
+    if (item) setListOffset(scrollOffset.current);
     setLoading(true);
     setError('');
     setMessages([]);
@@ -91,26 +108,31 @@ export function AdvisorScreen({
     draftRequest.current = null;
   }
 
+  const dirty = Boolean(draft.trim() || (!activeId && title.trim()));
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
+
+  function leaveConversation() {
+    const leave = onReturnToDiary ?? (() => openConversation(null));
+    if (dirty) confirmDiscard(leave);
+    else leave();
+  }
+
+  const leaveWithBackButton = useEffectEvent(() => {
+    if (!pending.current) leaveConversation();
+  });
   useEffect(() => {
     if (!activeId) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!pending.current) {
-        setLoading(true);
-        setError('');
-        setMessages([]);
-        setHasMore(false);
-        setActive(null);
-        setDraft('');
-        setFeedbackFor(undefined);
-        setShownSource(undefined);
-        draftRequest.current = null;
-      }
+      leaveWithBackButton();
       return true;
     });
     return () => subscription.remove();
   }, [activeId]);
-
   function refresh() {
+    if (!activeId) listLoaded.current = false;
     setShownSource(undefined);
     setLoading(true);
     setError('');
@@ -137,10 +159,14 @@ export function AdvisorScreen({
 
   function start() {
     void run(async signal => {
-      createKey.current ??= requestKey();
-      const item = await createConversation(token, signal, createKey.current);
+      if (createRequest.current?.title !== title) {
+        createRequest.current = { title, key: requestKey() };
+      }
+      const item = await createConversation(token, signal, createRequest.current.key, title);
       if (signal.aborted) return;
-      createKey.current = undefined;
+      createRequest.current = undefined;
+      setTitle('');
+      setConversations(current => [item, ...current.filter(previous => previous.id !== item.id)]);
       openConversation(item);
     }, '新建失败，请重试。');
   }
@@ -222,24 +248,30 @@ export function AdvisorScreen({
         const batch = await listConversations(token, signal, conversations.at(-1)?.cursor);
         if (!signal.aborted) {
           setConversations(previous => [...previous, ...batch]);
-          setHasMore(batch.length === 30);
+          setMoreConversations(batch.length === 30);
         }
       }
     }, '加载更多失败，请重试。');
   }
 
-  const footer = hasMore ? <Button title="加载更早记录" disabled={busy || loading} onPress={loadOlder} /> : null;
+  const footer = (active ? hasMore : moreConversations) ? <Button title="加载更早记录" disabled={busy || loading} onPress={loadOlder} /> : null;
   const status = loading ? '正在读取…' : error;
 
   if (!active) {
     return (
-      <View style={styles.screen}>
+      <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <FlatList
           contentContainerStyle={styles.list}
+          contentOffset={{ x: 0, y: listOffset }}
+          onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}
+          scrollEventThrottle={32}
+          keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             <View style={styles.homeHeader}>
               <Text accessibilityRole="header" style={styles.title}>顾问</Text>
               <Landscape />
+              <Text>咨询标题（选填）</Text>
+              <TextInput accessibilityLabel="咨询标题" value={title} onChangeText={setTitle} editable={!busy} />
               <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
               {!guidanceAllowed && <Text>当前年龄资料适用低风险通用指导。可在「我的」更新年龄。</Text>}
               {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
@@ -254,14 +286,15 @@ export function AdvisorScreen({
             <Button title={index === 0 ? '继续最近咨询 · ' + item.title : item.title} disabled={busy || loading} onPress={() => openConversation(item)} />
           )}
         />
-      </View>
+      </KeyboardAvoidingView>
     );
   }
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.controls}>
-        <Button title="返回顾问" disabled={busy} onPress={() => openConversation(null)} />
+        <Button title={onReturnToDiary ? '返回日记' : '返回顾问'} disabled={busy}
+          onPress={leaveConversation} />
         <Text accessibilityRole="header" style={styles.title}>{active.title}</Text>
         <Button title="删除咨询" variant="danger" disabled={busy} onPress={() => {
           const targetId = active.id;
@@ -274,7 +307,8 @@ export function AdvisorScreen({
                 await deleteConversation(token, signal, targetId);
                 if (!signal.aborted) {
                   setConversations(previous => previous.filter(item => item.id !== targetId));
-                  openConversation(null);
+                  if (onReturnToDiary) onReturnToDiary();
+                  else openConversation(null);
                   setReload(previous => previous + 1);
                 }
               }, '删除咨询失败，请检查网络后重试。'),

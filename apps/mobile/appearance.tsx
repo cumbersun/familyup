@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  Image, Platform, Pressable, StyleSheet, Text as NativeText, TextInput as NativeInput,
+  Alert, Image, Platform, Pressable, StyleSheet, Text as NativeText, TextInput as NativeInput,
   type ButtonProps, type TextProps, type TextInputProps,
 } from 'react-native';
 
@@ -88,3 +88,10 @@ const styles = StyleSheet.create({
   multiline: { textAlignVertical: 'top' },
   landscape: { width: '100%', height: 112, borderRadius: 22, backgroundColor: palette.sage },
 });
+
+export function confirmDiscard(discard: () => void) {
+  Alert.alert('草稿未保存', '离开后将丢弃本次编辑。', [
+    { text: '继续编辑', style: 'cancel' },
+    { text: '丢弃草稿', style: 'destructive', onPress: discard },
+  ]);
+}

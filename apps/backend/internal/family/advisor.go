@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
@@ -69,7 +70,7 @@ func listAdvisorConversations(w http.ResponseWriter, r *http.Request, tx *sql.Tx
 		return
 	}
 	rows, err := tx.QueryContext(r.Context(), `
-		SELECT c.id, c.position::text, coalesce((
+		SELECT c.id, c.position::text, coalesce(nullif(c.title, ''), (
 			SELECT left(r.body, 40) FROM familyup.advisor_messages m
 			JOIN familyup.sources s ON s.family_id = m.family_id AND s.id = m.source_id AND s.status = 'active'
 			JOIN familyup.source_revisions r ON r.family_id = s.family_id AND r.source_id = s.id AND r.revision = s.current_revision
@@ -102,12 +103,29 @@ func createAdvisorConversation(w http.ResponseWriter, r *http.Request, tx *sql.T
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
-	item := advisorConversation{Title: "新咨询"}
+	var input struct {
+		Title string `json:"title"`
+	}
+	if r.ContentLength != 0 && !decodeSource(r, &input) {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	input.Title = strings.TrimSpace(input.Title)
+	if strings.ContainsRune(input.Title, 0) {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	var item advisorConversation
 	err := tx.QueryRowContext(r.Context(), `
-		INSERT INTO familyup.conversations (family_id, request_key) VALUES ($1, $2)
+		INSERT INTO familyup.conversations (family_id, request_key, title) VALUES ($1, $2, $3)
 		ON CONFLICT (family_id, request_key) DO UPDATE SET request_key = EXCLUDED.request_key
-		RETURNING id, position::text
-	`, familyID, key).Scan(&item.ID, &item.Cursor)
+		WHERE familyup.conversations.title = EXCLUDED.title
+		RETURNING id, position::text, coalesce(nullif(title, ''), '新咨询')
+	`, familyID, key, input.Title).Scan(&item.ID, &item.Cursor, &item.Title)
+	if errors.Is(err, sql.ErrNoRows) {
+		profileError(w, r, http.StatusConflict, "key_conflict")
+		return
+	}
 	writeAdvisor(w, r, tx, item, err)
 }
 

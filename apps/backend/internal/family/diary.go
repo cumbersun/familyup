@@ -35,7 +35,7 @@ func listDiary(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ s
 	result := make([]diaryRecord, 0)
 	for rows.Next() {
 		var record diaryRecord
-		if err := rows.Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text,
+		if err := rows.Scan(&record.ID, &record.ReporterID, &record.Entry, &record.Revision, &record.Text, &record.Title,
 			&record.OccurredFrom, &record.OccurredTo, &record.SavedAt, &record.RecordedAt); err != nil {
 			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 			return

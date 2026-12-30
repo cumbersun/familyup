@@ -191,3 +191,47 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 		t.Fatalf("check completion incorrectly authorized release: %+v", result)
 	}
 }
+
+func TestMVPOptionalTitlesAndRequiredBody(t *testing.T) {
+	db := openTestDB(t)
+	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
+	var diary struct{ ID, Title, Text string }
+	diaryKey := map[string]string{"Idempotency-Key": "mvp-optional-diary-title"}
+	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
+		map[string]string{"entry": "diary", "title": "仅有标题", "text": "  "}, http.StatusBadRequest, nil)
+	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
+		map[string]string{"entry": "diary", "title": "假日", "text": "虚构日记原文"}, http.StatusCreated, &diary)
+	if diary.Title != "假日" || diary.Text != "虚构日记原文" {
+		t.Fatalf("unexpected diary record: %+v", diary)
+	}
+	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
+		map[string]any{"text": "旧客户端编辑", "expectedRevision": 1}, http.StatusOK, &diary)
+	if diary.Title != "假日" {
+		t.Fatal("legacy edit omitted the title and erased it")
+	}
+	var diaries []struct{ ID, Title, Text string }
+	owner.call(t, http.MethodGet, "/diary", owner.token, nil, nil, http.StatusOK, &diaries)
+	if len(diaries) != 1 || diaries[0] != diary {
+		t.Fatalf("list does not match saved diary: %+v", diaries)
+	}
+
+	const conversations = "/advisor/conversations"
+	titleKey := map[string]string{"Idempotency-Key": "mvp-optional-advisor-title"}
+	var conversation, same struct{ ID, Title string }
+	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
+		map[string]string{"title": "  虚构咨询  "}, http.StatusOK, &conversation)
+	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
+		map[string]string{"title": "虚构咨询"}, http.StatusOK, &same)
+	if conversation.Title != "虚构咨询" || conversation != same {
+		t.Fatal("titled conversation was not saved idempotently")
+	}
+	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
+		map[string]string{"title": "不同标题"}, http.StatusConflict, nil)
+	owner.call(t, http.MethodPost, conversations+"/"+conversation.ID+"/messages", owner.token,
+		map[string]string{"Idempotency-Key": "mvp-advisor-body"}, map[string]string{"text": " "}, http.StatusBadRequest, nil)
+	var items []struct{ ID, Title string }
+	owner.call(t, http.MethodGet, conversations, owner.token, nil, nil, http.StatusOK, &items)
+	if len(items) != 1 || items[0] != conversation {
+		t.Fatalf("list does not match saved conversation: %+v", items)
+	}
+}

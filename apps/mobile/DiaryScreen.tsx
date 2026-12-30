@@ -1,4 +1,4 @@
-import { Button, Text, TextInput, palette, titleFont } from './appearance';
+import { Button, confirmDiscard, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import type { Conversation } from './advisor';
@@ -11,9 +11,10 @@ import { deleteDiary } from './governance';
 import { requestMicrophoneAccess, transcribeDiaryAudio } from './speech';
 
 export function DiaryScreen({
-  token, onDirtyChange, onExit, onContinue,
+  token, onDirtyChange, onExit, onContinue, suspended = false,
 }: {
   token: string;
+  suspended?: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onExit: () => void;
   onContinue: (conversation: Conversation) => void;
@@ -22,6 +23,7 @@ export function DiaryScreen({
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [active, setActive] = useState<DiaryEntry | null>(null);
   const [text, setText] = useState('');
+  const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
   const [error, setError] = useState('');
   const [check, setCheck] = useState<DiarySafety | null>(null);
@@ -32,12 +34,14 @@ export function DiaryScreen({
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [listOffset, setListOffset] = useState(0);
+  const scrollOffset = useRef(0);
   const [hasMore, setHasMore] = useState(false);
   const [reload, setReload] = useState(0);
   const pending = useRef<AbortController | null>(null);
-  const draftRequest = useRef<{ text: string; date: string; key: string } | null>(null);
+  const draftRequest = useRef<{ text: string; title: string; date: string; key: string } | null>(null);
 
-  const dirty = page === 'edit' && (text !== (active?.text ?? '') || date !== (active?.occurredFrom ?? ''));
+  const dirty = page === 'edit' && (text !== (active?.text ?? '') || title !== (active?.title ?? '') || date !== (active?.occurredFrom ?? ''));
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -47,7 +51,6 @@ export function DiaryScreen({
   useEffect(() => () => pending.current?.abort(), []);
 
   useEffect(() => {
-    if (page !== 'list') return;
     const controller = new AbortController();
     const timeout = setTimeout(() => {
       controller.abort();
@@ -59,8 +62,16 @@ export function DiaryScreen({
         setEntries(result);
         setHasMore(result.length === 30);
       }
-    }).catch(() => {
-      if (!controller.signal.aborted) setError('历史读取失败，请重试。');
+    }).catch(failure => {
+      if (!controller.signal.aborted) {
+        if (failure instanceof AuthError && [401, 403].includes(failure.status)) {
+          setEntries([]);
+          setHasMore(false);
+          setError('当前没有权限查看日记。请检查登录和授权状态。');
+        } else {
+          setError('历史读取失败，请重试。');
+        }
+      }
     }).finally(() => {
       clearTimeout(timeout);
       if (!controller.signal.aborted) setLoading(false);
@@ -69,9 +80,10 @@ export function DiaryScreen({
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [page, reload, token]);
+  }, [reload, token]);
 
   useEffect(() => {
+    if (suspended) return;
     function leave() {
       if (pending.current) return;
       setError('');
@@ -82,7 +94,6 @@ export function DiaryScreen({
       } else if (page === 'edit' && active) {
         setPage('detail');
       } else {
-        setLoading(true);
         setPage('list');
         setCheck(null);
       }
@@ -93,7 +104,7 @@ export function DiaryScreen({
       return true;
     });
     return () => subscription.remove();
-  }, [page, active, dirty, onExit]);
+  }, [page, active, dirty, onExit, suspended]);
 
   const activeId = active?.id;
   const activeRevision = active?.revision;
@@ -103,7 +114,7 @@ export function DiaryScreen({
   const safetyEpoch = check?.invalidationEpoch;
 
   useEffect(() => {
-    if (page !== 'detail' || !activeId) return;
+    if (suspended || page !== 'detail' || !activeId) return;
     const controller = new AbortController();
     const timeout = setTimeout(() => {
       controller.abort();
@@ -120,10 +131,10 @@ export function DiaryScreen({
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [activeId, activeRevision, page, safetyAttempt, token]);
+  }, [activeId, activeRevision, page, safetyAttempt, suspended, token]);
 
   useEffect(() => {
-    if (page !== 'detail' || !activeId) return;
+    if (suspended || page !== 'detail' || !activeId) return;
     const controller = new AbortController();
     let inFlight = false;
     async function read() {
@@ -158,7 +169,7 @@ export function DiaryScreen({
       controller.abort();
       clearInterval(timer);
     };
-  }, [activeId, activeRevision, analysisState, page, safetyEpoch, safetyState, token]);
+  }, [activeId, activeRevision, analysisState, page, safetyEpoch, safetyState, suspended, token]);
 
   function startAnalysis(id: string) {
     void run(async signal => {
@@ -198,6 +209,8 @@ export function DiaryScreen({
     setCheck(null);
     setActive(entry);
     setText(entry?.text ?? '');
+    setTitle(entry?.title ?? '');
+    if (page === 'list') setListOffset(scrollOffset.current);
     setDate(entry?.occurredFrom ?? '');
     setNotice('');
     setError('');
@@ -212,7 +225,6 @@ export function DiaryScreen({
       if (active) {
         setPage('detail');
       } else {
-        setLoading(true);
         setPage('list');
       }
     }
@@ -227,12 +239,16 @@ export function DiaryScreen({
       return;
     }
     void run(async signal => {
-      if (draftRequest.current?.text !== text || draftRequest.current.date !== date) {
-        draftRequest.current = { text, date, key: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
+      if (draftRequest.current?.text !== text || draftRequest.current.date !== date || draftRequest.current.title !== title) {
+        draftRequest.current = { text, title, date, key: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
       }
-      const result = await saveDiary(token, signal, text, date, active, draftRequest.current.key);
+      const result = await saveDiary(token, signal, text, title, date, active, draftRequest.current.key);
       if (signal.aborted) return;
       setActive(result);
+      setEntries(current => active
+        ? current.map(entry => entry.id === result.id ? { ...entry, ...result } : entry)
+        : [result, ...current.filter(entry => entry.id !== result.id)]);
+      if (!active) setListOffset(0);
       setCheck(null);
       setAnalysis(null);
       setAnalysisLoadFailed(false);
@@ -269,6 +285,10 @@ export function DiaryScreen({
           <TextInput accessibilityLabel="日记原文" placeholder="记录今天的经历" multiline
             value={text} onChangeText={setText} maxLength={16000}
             editable={!busy} style={[styles.input, styles.body]} textAlignVertical="top" />
+          <Text>标题（选填）</Text>
+          <TextInput accessibilityLabel="日记标题" style={styles.input} value={title}
+            editable={!busy} onChangeText={setTitle} />
+          <Text>发生日期（选填）</Text>
           <TextInput accessibilityLabel="发生日期" placeholder="发生日期（选填，YYYY-MM-DD）"
             value={date} onChangeText={setDate} maxLength={10} editable={!busy} style={styles.input} />
           {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
@@ -287,13 +307,13 @@ export function DiaryScreen({
     return (
       <ScrollView contentContainerStyle={styles.content}>
         <Button title="返回日记" disabled={busy} onPress={() => {
-          setLoading(true);
           setPage('list');
           setNotice('');
           setCheck(null);
         }} />
-        <Text accessibilityRole="header" style={styles.title}>日记详情</Text>
-        <Text>{current.occurredFrom ?? new Date(current.savedAt).toLocaleDateString('zh-CN')}</Text>
+        <Text accessibilityRole="header" style={styles.title}>{current.title || '日记详情'}</Text>
+        <Text>发生日期 {current.occurredFrom ?? '未知'}</Text>
+        <Text>记录日期 {new Date(current.recordedAt ?? current.savedAt).toLocaleDateString('zh-CN')}</Text>
         <Text selectable>{current.text}</Text>
         {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
         {!check ? <Text accessibilityLiveRegion="polite">正在检查安全风险…</Text> : null}
@@ -317,7 +337,11 @@ export function DiaryScreen({
         )}
         <Button title="继续对话" disabled={busy} onPress={() => void run(async signal => {
           const conversation = await openDiaryConversation(token, signal, current.id);
-          if (!signal.aborted) onContinue(conversation);
+          if (!signal.aborted) {
+            setCheck(null);
+            setAnalysis(null);
+            onContinue(conversation);
+          }
         }, '暂时无法打开对话，请重试。')} />
         <Button title="编辑日记" disabled={busy} onPress={() => edit(current)} />
         <Button title="删除日记" variant="danger" disabled={busy} onPress={() => {
@@ -334,7 +358,6 @@ export function DiaryScreen({
                   setAnalysis(null);
                   setCheck(null);
                   setNotice('');
-                  setLoading(true);
                   setPage('list');
                 }
               }, '删除日记失败，请检查网络后重试。'),
@@ -360,6 +383,9 @@ export function DiaryScreen({
       </View>
       <FlatList
         contentContainerStyle={styles.content}
+        contentOffset={{ x: 0, y: listOffset }}
+        onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={32}
         data={entries}
         keyExtractor={item => item.id}
         ListEmptyComponent={loading || error ? null : <Text>暂无日记记录</Text>}
@@ -374,12 +400,13 @@ export function DiaryScreen({
           <View style={styles.card}>
             <View style={styles.entryPreview}>
               <Text style={styles.entryDate}>{new Date(item.recordedAt ?? item.savedAt).toLocaleDateString('zh-CN')}</Text>
-              <Text style={styles.entryExcerpt} numberOfLines={2}>{item.text}</Text>
+              <Text style={styles.entryExcerpt} numberOfLines={2}>{item.title || item.text}</Text>
             </View>
             <Button title="查看日记" disabled={busy} onPress={() => void run(async signal => {
               const result = await readDiary(token, signal, item.id);
               if (!signal.aborted) {
-                setActive(result);
+                setListOffset(scrollOffset.current);
+                setActive({ ...item, ...result });
                 setCheck(null);
                 setAnalysis(null);
                 setAnalysisLoadFailed(false);
@@ -394,12 +421,6 @@ export function DiaryScreen({
   );
 }
 
-export function confirmDiscard(discard: () => void) {
-  Alert.alert('草稿未保存', '离开后将丢弃本次编辑。', [
-    { text: '继续编辑', style: 'cancel' },
-    { text: '丢弃草稿', style: 'destructive', onPress: discard },
-  ]);
-}
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
