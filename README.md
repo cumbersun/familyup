@@ -88,3 +88,111 @@ go run ./cmd/migrate status
 - 已确认技术基线：Go + React + TypeScript + PostgreSQL；模块化单体及同代码库 Worker。
 - 待确认事项：登录方式、模型与语音供应商、部署地区、数据保留期限及成本目标。
 - 实施前应先阅读 [`PRD.md`](docs/PRD.md)、[`RFC.md`](docs/RFC.md) 和 [`VALIDATION.md`](docs/VALIDATION.md)。
+
+---
+
+## 本机开发启动手册（手机验证）
+
+### 前置条件
+
+- Node.js 22.13+、Go 1.25+、Docker / Docker Compose
+- 手机与本机处于同一 WiFi，已安装 Expo Go
+
+### 1. 启动 PostgreSQL（不重建数据库）
+
+工作目录：`apps/backend`
+
+首次启动（仅执行一次，后续不再运行）：
+
+```sh
+docker run --name familyup-postgres \
+  --env POSTGRES_DB=familyup \
+  --env POSTGRES_USER=familyup \
+  --env POSTGRES_PASSWORD=dev-local-pw \
+  --publish 127.0.0.1:5432:5432 \
+  --detach postgres:16-alpine
+```
+
+每次启动：
+
+```sh
+docker start familyup-postgres
+```
+
+> 禁忌：不要 `docker rm -v familyup-postgres`，不要重复运行 `docker run --name familyup-postgres`，不要重跑 `go run ./cmd/migrate up`，避免数据库重建或重复迁移。当前 schema 已是 v20。
+
+### 2. 启动后端 API
+
+工作目录：`apps/backend`
+
+已在 `apps/backend/.env` 中预置配置，后端启动时会自动加载：
+```
+DATABASE_URL=postgres://familyup:dev-local-pw@127.0.0.1:5432/familyup?sslmode=disable
+FAMILYUP_LLM_PROVIDER=nvidia
+NVIDIA_API_KEY=<你的 NVIDIA NIM API Key>
+NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
+NVIDIA_MODEL=meta/llama-3.3-70b-instruct
+FAMILYUP_LLM_TIMEOUT=30s
+FAMILYUP_STT_PROVIDER=mock
+FAMILYUP_STT_API_KEY=
+FAMILYUP_STT_BASE_URL=
+FAMILYUP_STT_MODEL=whisper-1
+FAMILYUP_STT_TIMEOUT=30s
+```
+
+**在启动前，请先编辑 `apps/backend/.env`，把 `NVIDIA_API_KEY=` 后面填上你的密钥。**
+
+启动命令：
+
+```sh
+go run ./cmd/api -host 0.0.0.0 -port 8080
+```
+
+验证：
+
+```sh
+curl http://127.0.0.1:8080/healthz
+# 期望输出：{"status":"ok"} HTTP 200
+```
+
+### 3. 启动 Expo Metro（供手机扫码）
+
+工作目录：仓库根目录
+
+前端已在 `apps/mobile/.env` 中配置：
+```
+EXPO_PUBLIC_API_URL=http://192.168.0.109:8080
+```
+
+启动命令：
+
+```sh
+npm start --prefix apps/mobile
+```
+
+Metro 会监听 `0.0.0.0:8081`，终端会输出二维码。
+
+### 4. 手机验证
+
+1. 手机打开 Expo Go，与本机同一 WiFi（本机局域网 IP：`192.168.0.109`）。
+2. 扫码 Metro 终端中的二维码，或在 Expo Go 中输入 `192.168.0.109:8081` 连接。
+3. App 会通过 `EXPO_PUBLIC_API_URL` 访问 `http://192.168.0.109:8080` 的后端 API。
+4. 测试账号（已注册，登录验证通过）：
+   - 账号：`miao`
+   - 密码：`TempTestPass12345678`
+
+### 5. 常见问题
+
+| 现象 | 原因 | 处理 |
+|------|------|------|
+| 手机连不上 API | 8080 被其他容器（如 caddy）占用 | 停掉占用 8080 的容器，或将 API 改用其他端口并同步修改 `apps/mobile/.env` |
+| 登录/注册报 503 | `EXPO_PUBLIC_API_URL` 未生效 | 确认 `apps/mobile/.env` 已写入，并重启 Metro |
+| 咨询功能提示“暂时无法提供” | `nvidia` provider 的 `Simulated()` 为 `false`，代码中咨询回复仅在模拟模式下生成 | 切回 `FAMILYUP_LLM_PROVIDER=mock` 使用模拟回复，或等待 Issue #47 实现真实路径 |
+| 数据库重建 | 误删容器卷或重复 `docker run --name` | 只用 `docker start familyup-postgres` 启动已有容器 |
+
+### 6. 停止服务
+
+- Metro：终端 `Ctrl+C`
+- API：停止对应 `go run` 进程
+- PostgreSQL：`docker stop familyup-postgres`（保留卷，下次 `docker start` 即可恢复数据）
+

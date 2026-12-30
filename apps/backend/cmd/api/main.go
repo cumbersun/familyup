@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/joho/godotenv"
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
 	"github.com/cumbersun/familyup/apps/backend/internal/family"
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
@@ -20,6 +21,9 @@ import (
 )
 
 func main() {
+	if err := godotenv.Load(); err != nil {
+		log.Printf("warning: failed to load .env: %v", err)
+	}
 	host := flag.String("host", "127.0.0.1", "HTTP bind address")
 	port := flag.Int("port", 8080, "HTTP port")
 	flag.Parse()
