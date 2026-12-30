@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  Alert, Image, Platform, Pressable, StyleSheet, Text as NativeText, TextInput as NativeInput,
+  Alert, Image, Modal, Platform, Pressable, StyleSheet, Text as NativeText, TextInput as NativeInput, View,
   type ButtonProps, type TextProps, type TextInputProps,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export const palette = {
   canvas: '#FCFBF6',
@@ -12,8 +13,13 @@ export const palette = {
   sage: '#E6EFE4',
   clay: '#945132',
   divider: '#E7E7DE',
+  borderLight: '#EAEAE1',
   fieldBorder: '#889B8F',
   surface: '#FFFFFF',
+  surfaceTint: '#F4F7F1',
+  sendDisabledBg: '#E7EDE5',
+  sendDisabledInk: '#58665B',
+  overlay: 'rgba(24, 50, 40, 0.33)',
 };
 
 export const titleFont = Platform.select({ ios: 'Songti SC', android: 'serif' });
@@ -53,6 +59,201 @@ export function Button({ title, onPress, disabled, variant = 'secondary' }: Acti
   );
 }
 
+export function InlineAction({
+  label,
+  onPress,
+  disabled,
+  tone = 'primary',
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  tone?: 'primary' | 'muted' | 'danger';
+}) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: Boolean(disabled) }}
+      disabled={disabled}
+      onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      style={({ pressed }) => [
+        styles.inlineAction,
+        focused && styles.inlineFocused,
+        pressed && styles.pressed,
+        disabled && styles.disabled,
+      ]}
+    >
+      <Text
+        style={[
+          styles.inlineLabel,
+          tone === 'muted' && styles.inlineMuted,
+          tone === 'danger' && styles.dangerLabel,
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+export function BackIcon({ color = palette.primary }: { color?: string }) {
+  return (
+    <View style={styles.iconBox}>
+      <View style={[styles.chevronLeft, { borderColor: color }]} />
+    </View>
+  );
+}
+
+export function MoreIcon({ color = palette.primary }: { color?: string }) {
+  return (
+    <View style={styles.dotsRow}>
+      <View style={[styles.dot, { backgroundColor: color }]} />
+      <View style={[styles.dot, { backgroundColor: color }]} />
+      <View style={[styles.dot, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+export function SendArrowIcon({ color = palette.surface }: { color?: string }) {
+  return (
+    <View style={styles.iconBox}>
+      <View style={[styles.arrowHead, { borderColor: color }]} />
+      <View style={[styles.arrowShaft, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+export function MicIcon({ color = palette.primary }: { color?: string }) {
+  return (
+    <View style={styles.micBox}>
+      <View style={[styles.micCapsule, { borderColor: color }]} />
+      <View style={[styles.micArc, { borderColor: color }]} />
+      <View style={[styles.micStem, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+export type DetailMenuItem = {
+  label: string;
+  destructive?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+};
+
+export function DetailHeader({
+  title,
+  backLabel,
+  onBack,
+  backDisabled,
+  menuItems,
+  menuDisabled,
+}: {
+  title: string;
+  backLabel: string;
+  onBack: () => void;
+  backDisabled?: boolean;
+  menuItems?: DetailMenuItem[];
+  menuDisabled?: boolean;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pendingAction = useRef<(() => void) | null>(null);
+  const insets = useSafeAreaInsets();
+  const hasMenu = Boolean(menuItems && menuItems.length > 0);
+
+  return (
+    <View style={styles.detailHeader}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={backLabel}
+        accessibilityState={{ disabled: Boolean(backDisabled) }}
+        disabled={backDisabled}
+        onPress={onBack}
+        style={({ pressed }) => [styles.headerIconBtn, pressed && styles.pressed, backDisabled && styles.disabled]}
+      >
+        <BackIcon color={backDisabled ? palette.muted : palette.primary} />
+      </Pressable>
+      <Text accessibilityRole="header" numberOfLines={1} ellipsizeMode="tail" style={styles.headerTitle}>
+        {title}
+      </Text>
+      {hasMenu ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="更多操作"
+          accessibilityState={{ disabled: Boolean(menuDisabled), expanded: menuOpen }}
+          disabled={menuDisabled}
+          onPress={() => setMenuOpen(true)}
+          style={({ pressed }) => [styles.headerIconBtn, pressed && styles.pressed, menuDisabled && styles.disabled]}
+        >
+          <MoreIcon color={menuDisabled ? palette.muted : palette.primary} />
+        </Pressable>
+      ) : (
+        <View style={styles.headerSpacer} />
+      )}
+      {hasMenu ? (
+        <Modal
+          visible={menuOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setMenuOpen(false)}
+          onDismiss={() => {
+            const next = pendingAction.current;
+            pendingAction.current = null;
+            next?.();
+          }}
+        >
+          <View style={styles.menuOverlay}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭菜单"
+              style={styles.menuBackdrop}
+              onPress={() => setMenuOpen(false)}
+            />
+            <View style={[styles.menuSheet, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
+              {menuItems?.map(item => (
+                <Pressable
+                  key={item.label}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: Boolean(item.disabled) }}
+                  disabled={item.disabled}
+                  onPress={() => {
+                    if (Platform.OS === 'ios') {
+                      pendingAction.current = item.onPress;
+                      setMenuOpen(false);
+                    } else {
+                      setMenuOpen(false);
+                      item.onPress();
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.menuItem,
+                    pressed && styles.pressed,
+                    item.disabled && styles.disabled,
+                  ]}
+                >
+                  <Text style={[styles.menuItemLabel, item.destructive && styles.dangerLabel]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              ))}
+              <View style={styles.menuDivider} />
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setMenuOpen(false)}
+                style={({ pressed }) => [styles.menuItem, pressed && styles.pressed]}
+              >
+                <Text style={styles.menuCancelLabel}>取消</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
+    </View>
+  );
+}
+
 export function TextInput({ style, multiline, onFocus, onBlur, ...props }: TextInputProps) {
   const [focused, setFocused] = useState(false);
   return (
@@ -87,6 +288,89 @@ const styles = StyleSheet.create({
   input: { color: palette.ink, fontSize: 16, minHeight: 44, borderWidth: 1, borderRadius: 14 },
   multiline: { textAlignVertical: 'top' },
   landscape: { width: '100%', height: 112, borderRadius: 22, backgroundColor: palette.sage },
+  inlineAction: {
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 4,
+    justifyContent: 'center',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  inlineFocused: { borderColor: palette.primary },
+  inlineLabel: { fontSize: 14, lineHeight: 20, color: palette.primary, fontWeight: '500' },
+  inlineMuted: { color: palette.muted },
+  detailHeader: {
+    minHeight: 56,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: palette.canvas,
+  },
+  headerIconBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 22,
+  },
+  headerSpacer: { width: 44, height: 44 },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 17,
+    lineHeight: 24,
+    fontWeight: '600',
+    color: palette.ink,
+  },
+  iconBox: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
+  chevronLeft: {
+    width: 10,
+    height: 10,
+    borderLeftWidth: 2,
+    borderBottomWidth: 2,
+    transform: [{ rotate: '45deg' }, { translateX: 2 }],
+  },
+  dotsRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  dot: { width: 3.5, height: 3.5, borderRadius: 2 },
+  arrowHead: {
+    width: 8,
+    height: 8,
+    borderLeftWidth: 2,
+    borderTopWidth: 2,
+    transform: [{ rotate: '45deg' }, { translateY: 2 }],
+  },
+  arrowShaft: { width: 2, height: 11, marginTop: -5, borderRadius: 1 },
+  micBox: { width: 20, height: 22, alignItems: 'center', justifyContent: 'center' },
+  micCapsule: { width: 7, height: 11, borderWidth: 1.7, borderRadius: 4 },
+  micArc: {
+    width: 13,
+    height: 7,
+    marginTop: -4,
+    borderLeftWidth: 1.7,
+    borderRightWidth: 1.7,
+    borderBottomWidth: 1.7,
+    borderBottomLeftRadius: 7,
+    borderBottomRightRadius: 7,
+  },
+  micStem: { width: 1.7, height: 3.5 },
+  menuOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: palette.overlay },
+  menuBackdrop: { flex: 1 },
+  menuSheet: {
+    backgroundColor: palette.canvas,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 28,
+  },
+  menuItem: { minHeight: 50, justifyContent: 'center', alignItems: 'center', borderRadius: 12 },
+  menuItemLabel: { fontSize: 16, fontWeight: '500', color: palette.ink },
+  menuCancelLabel: { fontSize: 16, color: palette.muted },
+  menuDivider: { height: StyleSheet.hairlineWidth, backgroundColor: palette.divider, marginVertical: 8 },
 });
 
 export function confirmDiscard(discard: () => void) {

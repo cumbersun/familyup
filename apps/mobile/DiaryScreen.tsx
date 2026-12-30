@@ -1,5 +1,5 @@
 import { ScienceReferences } from './ScienceReferences';
-import { Button, confirmDiscard, Text, TextInput, palette, titleFont } from './appearance';
+import { Button, confirmDiscard, DetailHeader, InlineAction, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import type { Conversation } from './advisor';
@@ -325,69 +325,128 @@ export function DiaryScreen({
     const canDisplay = check?.risk === 'allowed' && analysis?.delivery === 'available' &&
       analysis.revision === current.revision && analysis.invalidationEpoch === check.invalidationEpoch &&
       (invalidationEpoch === undefined || analysis.invalidationEpoch >= invalidationEpoch);
+
+    function confirmDeleteDiary() {
+      Alert.alert('删除日记', '删除后该日记及关联分析将被失效和清理，确认删除吗？', [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '确认删除',
+          style: 'destructive',
+          onPress: () => void run(async signal => {
+            await deleteDiary(token, signal, current.id);
+            if (!signal.aborted) {
+              setEntries(previous => previous.filter(item => item.id !== current.id));
+              setActive(null);
+              setAnalysis(null);
+              setCheck(null);
+              setNotice('');
+              setPage('list');
+            }
+          }, '删除日记失败，请检查网络后重试。'),
+        },
+      ]);
+    }
+
+    const analysisActionLabel = analysis?.state === 'failed'
+      ? '重试分析'
+      : analysis?.state === 'completed'
+        ? '重新分析'
+        : '分析日记';
+
     return (
-      <ScrollView contentContainerStyle={styles.content}>
-        <Button title="返回日记" disabled={busy} onPress={() => {
-          setPage('list');
-          setNotice('');
-          setCheck(null);
-        }} />
-        <Text accessibilityRole="header" style={styles.title}>{current.title?.trim() || '日记详情'}</Text>
-        <Text>发生日期 {current.occurredFrom ?? '未知'}</Text>
-        <Text>记录日期 {new Date(current.recordedAt ?? current.savedAt).toLocaleDateString('zh-CN')}</Text>
-        <Text selectable>{current.text}</Text>
-        {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
-        {!check ? <Text accessibilityLiveRegion="polite">正在检查安全风险…</Text> : null}
-        {check?.code === 'feature_coming_soon' ? <Text accessibilityLiveRegion="polite">即将开放</Text> : check?.notice ? <Text accessibilityLiveRegion="polite">{check.notice}</Text> : null}
-        {check?.risk === 'allowed' ? <Text>安全检查已完成，可以继续查看通过检查的分析。</Text> : null}
-        {check?.state === 'failed' && check.code !== 'feature_coming_soon' ? <Text>安全检查暂不可用。</Text> : null}
-        {check?.state === 'failed' && check.code !== 'feature_coming_soon' ? <Button title="重试安全检查" disabled={busy}
-          onPress={() => { setCheck(null); setSafetyAttempt(value => value + 1); }} /> : null}
-        <Text accessibilityRole="header" style={styles.section}>日记分析</Text>
-        {analysis?.state === 'pending' && <Text accessibilityLiveRegion="polite">等待分析…</Text>}
-        {analysis?.state === 'running' && <Text accessibilityLiveRegion="polite">分析中…</Text>}
-        {analysis?.state === 'failed' && analysis.code === 'feature_coming_soon' && <Text accessibilityLiveRegion="polite">即将开放</Text>}
-        {analysis?.state === 'failed' && analysis.code !== 'feature_coming_soon' && <Text accessibilityLiveRegion="polite">分析失败，原文仍保留。</Text>}
-        {canDisplay && analysis.observation ? <Text>{analysis.observation}</Text> : null}
-        {canDisplay ? <ScienceReferences citations={analysis.scienceCitations} version={analysis.knowledgeVersion} /> : null}
-        {canDisplay && analysis.notice ? <Text>{analysis.notice}</Text> : null}
-        {analysis?.state === 'completed' && !canDisplay ? <Text>当前暂无可展示的普通分析。</Text> : null}
-        {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
-        {analysisLoadFailed ? <Text accessibilityLiveRegion="polite">分析状态暂不可读，可返回重新打开详情。</Text> : null}
-        {analysis?.state !== 'pending' && analysis?.state !== 'running' && analysis?.code !== 'feature_coming_soon' && (
-          <Button title={analysis?.state === 'failed' ? '重试分析' : analysis?.state === 'completed' ? '重新分析' : '分析日记'}
-            disabled={busy} onPress={() => startAnalysis(current.id)} />
-        )}
-        <Button title="继续对话" disabled={busy} onPress={() => void run(async signal => {
-          const conversation = await openDiaryConversation(token, signal, current.id);
-          if (!signal.aborted) {
+      <View style={styles.screen}>
+        <DetailHeader
+          title="日记详情"
+          backLabel="返回日记"
+          backDisabled={busy}
+          menuDisabled={busy}
+          onBack={() => {
+            setPage('list');
+            setNotice('');
             setCheck(null);
-            setAnalysis(null);
-            onContinue(conversation);
-          }
-        }, '暂时无法打开对话，请重试。')} />
-        <Button title="编辑日记" disabled={busy} onPress={() => edit(current)} />
-        <Button title="删除日记" variant="danger" disabled={busy} onPress={() => {
-          Alert.alert('删除日记', '删除后该日记及关联分析将被失效和清理，确认删除吗？', [
-            { text: '取消', style: 'cancel' },
-            {
-              text: '确认删除',
-              style: 'destructive',
-              onPress: () => void run(async signal => {
-                await deleteDiary(token, signal, current.id);
+          }}
+          menuItems={[
+            { label: '编辑日记', disabled: busy, onPress: () => edit(current) },
+            { label: '删除日记', destructive: true, disabled: busy, onPress: confirmDeleteDiary },
+          ]}
+        />
+        <ScrollView contentContainerStyle={styles.detailContent}>
+          <Text style={styles.detailMeta}>
+            记录于 {new Date(current.recordedAt ?? current.savedAt).toLocaleDateString('zh-CN')}
+          </Text>
+          {current.title?.trim() ? (
+            <Text accessibilityRole="header" style={styles.detailTitle}>{current.title.trim()}</Text>
+          ) : null}
+          <Text style={styles.detailMeta}>发生日期 · {current.occurredFrom ?? '未知'}</Text>
+          <Text selectable style={styles.detailBody}>{current.text}</Text>
+          {notice ? <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>{notice}</Text> : null}
+
+          <View style={styles.observationSection}>
+            <View style={styles.observationHeader}>
+              <Text accessibilityRole="header" style={styles.section}>成长观察</Text>
+              {canDisplay && analysis.notice ? <Text style={styles.detailMeta}>{analysis.notice}</Text> : null}
+            </View>
+            {!check ? <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>正在检查安全风险…</Text> : null}
+            {check?.code === 'feature_coming_soon' ? (
+              <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>即将开放</Text>
+            ) : check?.notice ? (
+              <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>{check.notice}</Text>
+            ) : null}
+            {check?.state === 'failed' && check.code !== 'feature_coming_soon' ? (
+              <View style={styles.inlineRow}>
+                <Text style={styles.detailMeta}>安全检查暂不可用。</Text>
+                <InlineAction
+                  label="重试安全检查"
+                  disabled={busy}
+                  onPress={() => { setCheck(null); setSafetyAttempt(value => value + 1); }}
+                />
+              </View>
+            ) : null}
+            {analysis?.state === 'pending' ? <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>等待分析…</Text> : null}
+            {analysis?.state === 'running' ? <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>分析中…</Text> : null}
+            {analysis?.state === 'failed' && analysis.code === 'feature_coming_soon' ? (
+              <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>即将开放</Text>
+            ) : null}
+            {analysis?.state === 'failed' && analysis.code !== 'feature_coming_soon' ? (
+              <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>分析失败，原文仍保留。</Text>
+            ) : null}
+            {canDisplay && analysis.observation ? (
+              <Text selectable style={styles.detailBody}>{analysis.observation}</Text>
+            ) : null}
+            {canDisplay ? (
+              <ScienceReferences citations={analysis.scienceCitations} version={analysis.knowledgeVersion} />
+            ) : null}
+            {analysis?.state === 'completed' && !canDisplay ? (
+              <Text style={styles.detailMeta}>当前暂无可展示的普通分析。</Text>
+            ) : null}
+            {error ? <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>{error}</Text> : null}
+            {analysisLoadFailed ? (
+              <Text accessibilityLiveRegion="polite" style={styles.detailMeta}>分析状态暂不可读，可返回重新打开详情。</Text>
+            ) : null}
+            {analysis?.state !== 'pending' && analysis?.state !== 'running' && analysis?.code !== 'feature_coming_soon' ? (
+              <View style={styles.inlineRow}>
+                <InlineAction label={analysisActionLabel} disabled={busy} onPress={() => startAnalysis(current.id)} />
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.detailAction}>
+            <Button
+              variant="primary"
+              title="聊聊这篇日记"
+              disabled={busy}
+              onPress={() => void run(async signal => {
+                const conversation = await openDiaryConversation(token, signal, current.id);
                 if (!signal.aborted) {
-                  setEntries(previous => previous.filter(item => item.id !== current.id));
-                  setActive(null);
-                  setAnalysis(null);
                   setCheck(null);
-                  setNotice('');
-                  setPage('list');
+                  setAnalysis(null);
+                  onContinue(conversation);
                 }
-              }, '删除日记失败，请检查网络后重试。'),
-            },
-          ]);
-        }} />
-      </ScrollView>
+              }, '暂时无法打开对话，请重试。')}
+            />
+          </View>
+        </ScrollView>
+      </View>
     );
   }
 
@@ -453,9 +512,23 @@ export function DiaryScreen({
 
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
+  screen: { flex: 1, backgroundColor: palette.canvas },
   content: { paddingHorizontal: 20, paddingVertical: 12, gap: 12 },
-  section: { color: palette.ink, fontSize: 18, fontWeight: '700' },
+  detailContent: { paddingHorizontal: 24, paddingTop: 8, paddingBottom: 32, gap: 12 },
+  detailTitle: { color: palette.ink, fontSize: 26, lineHeight: 36, fontWeight: '600', fontFamily: titleFont },
+  detailMeta: { color: palette.muted, fontSize: 13, lineHeight: 20 },
+  detailBody: { color: palette.ink, fontSize: 16, lineHeight: 28 },
+  observationSection: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+    marginTop: 12,
+    paddingTop: 20,
+    gap: 10,
+  },
+  observationHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
+  inlineRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+  detailAction: { marginTop: 12 },
+  section: { color: palette.ink, fontSize: 18, lineHeight: 26, fontWeight: '600' },
   title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
   input: { padding: 12, backgroundColor: palette.surface, borderColor: palette.fieldBorder, borderWidth: 1, borderRadius: 14 },
   body: { minHeight: 140 },

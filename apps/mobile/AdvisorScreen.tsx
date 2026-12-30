@@ -1,7 +1,13 @@
 import { ScienceReferences } from './ScienceReferences';
-import { Button, confirmDiscard, Text, TextInput, Landscape, palette, titleFont } from './appearance';
+import {
+  Button, confirmDiscard, DetailHeader, InlineAction, Landscape, MicIcon, palette,
+  SendArrowIcon, Text, TextInput, titleFont,
+} from './appearance';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
+import {
+  Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet,
+  TextInput as NativeTextInput, View,
+} from 'react-native';
 import {
   cancelReply, createConversation, listConversations, listMessages, requestReply, saveMessage,
   type Conversation, type Message,
@@ -32,6 +38,8 @@ export function AdvisorScreen({
   const [title, setTitle] = useState('');
   const [feedbackFor, setFeedbackFor] = useState<string>();
   const [shownSource, setShownSource] = useState<{ messageId: string; text: string; revision: number }>();
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [voiceHint, setVoiceHint] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
@@ -114,6 +122,7 @@ export function AdvisorScreen({
     setDraft('');
     setFeedbackFor(undefined);
     setShownSource(undefined);
+    setVoiceHint(false);
     draftRequest.current = null;
   }
 
@@ -306,114 +315,338 @@ export function AdvisorScreen({
     );
   }
 
+  const canSend = !busy && !loading && Boolean(draft.trim());
+
+  function confirmDeleteConversation() {
+    if (!active) return;
+    const targetId = active.id;
+    Alert.alert('删除咨询', '删除后该咨询及关联回复将被失效和清理，确认删除吗？', [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '确认删除',
+        style: 'destructive',
+        onPress: () => void run(async signal => {
+          await deleteConversation(token, signal, targetId);
+          if (!signal.aborted) {
+            setConversations(previous => previous.filter(item => item.id !== targetId));
+            if (onReturnToDiary) onReturnToDiary();
+            else openConversation(null);
+            setReload(previous => previous + 1);
+          }
+        }, '删除咨询失败，请检查网络后重试。'),
+      },
+    ]);
+  }
+
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={styles.controls}>
-        <Button title={onReturnToDiary ? '返回日记' : '返回顾问'} disabled={busy}
-          onPress={leaveConversation} />
-        <Text accessibilityRole="header" style={styles.title}>{active.title}</Text>
-        <Button title="删除咨询" variant="danger" disabled={busy} onPress={() => {
-          const targetId = active.id;
-          Alert.alert('删除咨询', '删除后该咨询及关联回复将被失效和清理，确认删除吗？', [
-            { text: '取消', style: 'cancel' },
-            {
-              text: '确认删除',
-              style: 'destructive',
-              onPress: () => void run(async signal => {
-                await deleteConversation(token, signal, targetId);
-                if (!signal.aborted) {
-                  setConversations(previous => previous.filter(item => item.id !== targetId));
-                  if (onReturnToDiary) onReturnToDiary();
-                  else openConversation(null);
-                  setReload(previous => previous + 1);
-                }
-              }, '删除咨询失败，请检查网络后重试。'),
-            },
-          ]);
-        }} />
-        {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}
-        {error ? <Button title="刷新消息" disabled={busy} onPress={refresh} /> : null}
-      </View>
+      <DetailHeader
+        title={active.title}
+        backLabel={onReturnToDiary ? '返回日记' : '返回顾问'}
+        onBack={leaveConversation}
+        backDisabled={busy}
+        menuDisabled={busy}
+        menuItems={[{ label: '删除咨询', destructive: true, disabled: busy, onPress: confirmDeleteConversation }]}
+      />
+      {status ? (
+        <View style={styles.statusBar}>
+          <Text accessibilityLiveRegion="polite" style={styles.statusText}>{status}</Text>
+          {error ? <InlineAction label="刷新" disabled={busy} onPress={refresh} /> : null}
+        </View>
+      ) : null}
       <FlatList
         inverted
-        contentContainerStyle={styles.list}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.chatList}
         data={loadedEpoch === invalidationEpoch ? messages : []}
         keyExtractor={item => item.id}
         ListFooterComponent={footer}
-        renderItem={({ item }) => (
-          <View style={styles.turn}>
-            <Text style={styles.role}>{item.feedbackFor ? '你的实践反馈' : '你'}</Text>
-            <Text selectable>{item.text}</Text>
-            {item.result.reply ? (
-              <>
-                <Text selectable>顾问建议 · {item.result.reply}</Text>
-                <ScienceReferences citations={item.result.scienceCitations} version={item.result.knowledgeVersion} />
-                {item.result.contextSources?.map((ref, index) => (
-                  <Button key={ref.id} title={'查看本轮依据 ' + (index + 1)} disabled={busy} onPress={() => void run(async signal => {
-                    let source;
-                    try {
-                      source = await readCognitionSource(token, signal, ref.id);
-                    } catch (error) {
-                      if (signal.aborted || !(error instanceof AuthError) || ![403, 404, 409].includes(error.status)) throw error;
-                      setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result: { state: 'invalidated' } } : message));
-                      setShownSource(undefined);
-                      return;
-                    }
-                    if (signal.aborted) return;
-                    if (source.revision !== ref.revision) {
-                      setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result: { state: 'invalidated' } } : message));
-                      setShownSource(undefined);
-                      setError('该来源已修改，请刷新会话。');
-                    } else {
-                      setShownSource({ messageId: item.id, text: source.text, revision: source.revision });
-                    }
-                  }, '依据暂不可读，请刷新会话。')} />
-                ))}
-                {shownSource?.messageId === item.id && (
-                  <View>
-                    <Text selectable>原文 · 版本 {shownSource.revision} · {shownSource.text}</Text>
-                    <Button title="收起依据" onPress={() => setShownSource(undefined)} />
+        renderItem={({ item }) => {
+          const canRetry = ['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state)
+            && item.result.code !== 'feature_coming_soon';
+          const retryLabel = item.result.state === 'pending'
+            ? '生成回复'
+            : item.result.state === 'invalidated'
+              ? '重新生成'
+              : '重试';
+
+          return (
+            <View style={styles.turnGroup}>
+              <View style={styles.parentBlock}>
+                {item.feedbackFor ? <Text style={styles.feedbackTag}>实践反馈</Text> : null}
+                <View style={styles.parentBubble}>
+                  <Text selectable style={styles.parentText}>{item.text}</Text>
+                </View>
+              </View>
+
+              {item.result.reply ? (
+                <View style={styles.advisorBlock}>
+                  <View style={styles.advisorHeader}>
+                    <Text style={styles.advisorRole}>顾问</Text>
+                    {item.result.notice ? <Text style={styles.advisorNotice}>{item.result.notice}</Text> : null}
                   </View>
-                )}
-                <Button title="记录实践反馈" disabled={busy || !!draft.trim()} onPress={() => setFeedbackFor(item.id)} />
-              </>
-            ) : null}
-            {item.result.code === 'feature_coming_soon' ? <Text>即将开放</Text> : item.result.notice ? <Text>{item.result.notice}</Text> : null}
-            {item.result.state === 'generating' && <Text accessibilityLiveRegion="polite">回复生成中…</Text>}
-            {item.result.state === 'generating' && generation?.id === item.id &&
-              <Button title="取消回复" onPress={() => void stopReply(item)} />}
-            {item.result.state === 'generating' && !busy && <Button title="刷新消息" onPress={refresh} />}
-            {item.result.state === 'cancelled' && <Text>回复已取消，原文已保留。</Text>}
-            {item.result.state === 'invalidated' && <Text>此前的回复已失效。可基于当前有效来源重新生成。</Text>}
-            {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) && item.result.code !== 'feature_coming_soon' ? (
-              <Button title={item.result.state === 'pending' ? '生成回复' : item.result.state === 'invalidated' ? '重新生成' : '重试回复'}
-                disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。', 55000)} />
-            ) : null}
-          </View>
-        )}
+                  <Text selectable style={styles.advisorReply}>{item.result.reply}</Text>
+
+                  <View style={styles.inlineRow}>
+                    {item.result.contextSources?.map((ref, index) => (
+                      <InlineAction
+                        key={ref.id}
+                        label={item.result.contextSources && item.result.contextSources.length > 1
+                          ? `查看本轮依据 ${index + 1} ›`
+                          : '查看本轮依据 ›'}
+                        disabled={busy}
+                        onPress={() => void run(async signal => {
+                          let source;
+                          try {
+                            source = await readCognitionSource(token, signal, ref.id);
+                          } catch (failure) {
+                            if (signal.aborted || !(failure instanceof AuthError) || ![403, 404, 409].includes(failure.status)) throw failure;
+                            setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result: { state: 'invalidated' } } : message));
+                            setShownSource(undefined);
+                            return;
+                          }
+                          if (signal.aborted) return;
+                          if (source.revision !== ref.revision) {
+                            setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result: { state: 'invalidated' } } : message));
+                            setShownSource(undefined);
+                            setError('该来源已修改，请刷新会话。');
+                          } else {
+                            setShownSource({ messageId: item.id, text: source.text, revision: source.revision });
+                          }
+                        }, '依据暂不可读，请刷新会话。')}
+                      />
+                    ))}
+                    <InlineAction
+                      label="记录实践反馈"
+                      tone="muted"
+                      disabled={busy || Boolean(draft.trim())}
+                      onPress={() => setFeedbackFor(item.id)}
+                    />
+                  </View>
+
+                  {shownSource?.messageId === item.id ? (
+                    <View style={styles.sourcePanel}>
+                      <Text style={styles.sourceMeta}>原文 · 版本 {shownSource.revision}</Text>
+                      <Text selectable style={styles.sourceText}>{shownSource.text}</Text>
+                      <InlineAction label="收起依据" tone="muted" onPress={() => setShownSource(undefined)} />
+                    </View>
+                  ) : null}
+
+                  <ScienceReferences citations={item.result.scienceCitations} version={item.result.knowledgeVersion} />
+                </View>
+              ) : null}
+
+              {!item.result.reply && (item.result.code === 'feature_coming_soon' || item.result.notice) ? (
+                <Text style={styles.stateText}>
+                  {item.result.code === 'feature_coming_soon' ? '即将开放' : item.result.notice}
+                </Text>
+              ) : null}
+
+              {item.result.state === 'generating' ? (
+                <View style={styles.stateRow}>
+                  <Text accessibilityLiveRegion="polite" style={styles.stateText}>正在整理回应…</Text>
+                  {generation?.id === item.id ? (
+                    <InlineAction label="取消" tone="muted" onPress={() => void stopReply(item)} />
+                  ) : null}
+                  {!busy ? <InlineAction label="刷新" onPress={refresh} /> : null}
+                </View>
+              ) : null}
+
+              {(item.result.state === 'cancelled' || item.result.state === 'invalidated' || item.result.state === 'pending'
+                || (item.result.state === 'failed' && item.result.code !== 'feature_coming_soon')) ? (
+                <View style={styles.stateRow}>
+                  <Text style={styles.stateText}>
+                    {item.result.state === 'cancelled'
+                      ? '回复已取消，原文已保留。'
+                      : item.result.state === 'invalidated'
+                        ? '此前的回复已失效，可基于当前有效来源重新生成。'
+                        : item.result.state === 'pending'
+                          ? '尚未生成回应'
+                          : '回应未完成'}
+                  </Text>
+                  {canRetry ? (
+                    <InlineAction
+                      label={retryLabel}
+                      disabled={busy || loading}
+                      onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。', 55000)}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+        }}
       />
-      <View style={styles.controls}>
+
+      <View style={styles.composerBar}>
         {feedbackFor ? (
-          <View>
-            <Text>实践反馈</Text>
-            <Button title="切回咨询" disabled={busy} onPress={() => setFeedbackFor(undefined)} />
+          <View style={styles.feedbackBar}>
+            <Text style={styles.feedbackBarText}>正在记录实践反馈</Text>
+            <InlineAction label="切回咨询" tone="muted" disabled={busy} onPress={() => setFeedbackFor(undefined)} />
           </View>
         ) : null}
-        <TextInput accessibilityLabel={feedbackFor ? '实践反馈' : '养育问题'} value={draft} onChangeText={setDraft} maxLength={16000}
-          editable={!busy} multiline style={styles.input} placeholder={feedbackFor ? '记录实际尝试及孩子的反应' : '输入养育问题'} />
-        <Button variant="primary" title={feedbackFor ? '发送反馈' : '发送'} disabled={busy || loading || !draft.trim()} onPress={send} />
+        {voiceHint ? (
+          <View style={styles.voiceHintBar}>
+            <Text accessibilityLiveRegion="polite" style={styles.voiceHintText}>语音输入即将开放，请先用文字表达。</Text>
+            <InlineAction label="知道了" tone="muted" onPress={() => setVoiceHint(false)} />
+          </View>
+        ) : null}
+        <View style={[styles.composerCapsule, composerFocused && styles.composerCapsuleFocused]}>
+          <NativeTextInput
+            accessibilityLabel={feedbackFor ? '实践反馈' : '养育问题'}
+            placeholderTextColor={palette.muted}
+            value={draft}
+            onChangeText={value => {
+              setDraft(value);
+              if (voiceHint) setVoiceHint(false);
+            }}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => setComposerFocused(false)}
+            maxLength={16000}
+            editable={!busy}
+            multiline
+            style={styles.capsuleInput}
+            placeholder={feedbackFor ? '记录实际尝试及孩子的反应…' : '说说你的想法…'}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="语音输入（即将开放）"
+            disabled={busy}
+            onPress={() => setVoiceHint(previous => !previous)}
+            style={({ pressed }) => [styles.voiceBtn, pressed && styles.iconPressed, busy && styles.iconDisabled]}
+          >
+            <MicIcon color={palette.primary} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={feedbackFor ? '发送反馈' : '发送'}
+            accessibilityState={{ disabled: !canSend }}
+            disabled={!canSend}
+            onPress={send}
+            style={({ pressed }) => [
+              styles.sendBtn,
+              !canSend && styles.sendBtnDisabled,
+              pressed && canSend && styles.iconPressed,
+            ]}
+          >
+            <SendArrowIcon color={canSend ? palette.surface : palette.sendDisabledInk} />
+          </Pressable>
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  controls: { paddingHorizontal: 20, paddingVertical: 12, gap: 8 },
+  screen: { flex: 1, backgroundColor: palette.canvas },
   homeHeader: { gap: 12, paddingVertical: 8 },
   list: { paddingHorizontal: 20, paddingVertical: 8, gap: 12 },
   title: { color: palette.ink, fontSize: 28, fontFamily: titleFont },
-  role: { color: palette.ink, fontWeight: '700' },
-  turn: { padding: 16, gap: 8, borderRadius: 16, backgroundColor: palette.surface },
-  input: { minHeight: 48, maxHeight: 120, padding: 12, backgroundColor: palette.surface, borderColor: palette.fieldBorder, borderWidth: 1, borderRadius: 14 },
+  statusBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    gap: 8,
+  },
+  statusText: { flex: 1, fontSize: 13, lineHeight: 20, color: palette.muted },
+  chatList: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 20, gap: 22 },
+  turnGroup: { gap: 14 },
+  parentBlock: { alignItems: 'flex-end', gap: 4 },
+  feedbackTag: { fontSize: 12, lineHeight: 18, color: palette.muted, paddingRight: 4 },
+  parentBubble: {
+    maxWidth: '86%',
+    backgroundColor: palette.sage,
+    borderRadius: 18,
+    borderBottomRightRadius: 4,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  parentText: { fontSize: 16, lineHeight: 26, color: palette.ink },
+  advisorBlock: { gap: 8 },
+  advisorHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  advisorRole: { fontSize: 13, lineHeight: 18, color: palette.muted, fontWeight: '500' },
+  advisorNotice: { fontSize: 12, lineHeight: 18, color: palette.muted },
+  advisorReply: { fontSize: 16, lineHeight: 27, color: palette.ink },
+  inlineRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16 },
+  sourcePanel: {
+    backgroundColor: palette.surfaceTint,
+    borderLeftWidth: 2,
+    borderLeftColor: palette.primary,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  sourceMeta: { fontSize: 12, lineHeight: 18, color: palette.muted },
+  sourceText: { fontSize: 14, lineHeight: 22, color: palette.ink },
+  stateRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+  stateText: { fontSize: 14, lineHeight: 22, color: palette.muted },
+  composerBar: {
+    backgroundColor: palette.canvas,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  feedbackBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: palette.sage,
+    borderRadius: 12,
+    paddingLeft: 14,
+    paddingRight: 10,
+  },
+  feedbackBarText: { fontSize: 13, lineHeight: 20, color: palette.ink, fontWeight: '500' },
+  voiceHintBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+    gap: 8,
+  },
+  voiceHintText: { flex: 1, fontSize: 13, lineHeight: 20, color: palette.muted },
+  composerCapsule: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    backgroundColor: palette.surface,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: palette.borderLight,
+    paddingLeft: 16,
+    paddingRight: 6,
+    paddingVertical: 6,
+    gap: 4,
+  },
+  composerCapsuleFocused: { borderColor: palette.fieldBorder },
+  capsuleInput: {
+    flex: 1,
+    color: palette.ink,
+    fontSize: 16,
+    lineHeight: 24,
+    minHeight: 44,
+    maxHeight: 112,
+    paddingVertical: 8,
+    textAlignVertical: 'center',
+  },
+  voiceBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: palette.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtnDisabled: { backgroundColor: palette.sendDisabledBg },
+  iconPressed: { opacity: 0.78 },
+  iconDisabled: { opacity: 0.5 },
 });
