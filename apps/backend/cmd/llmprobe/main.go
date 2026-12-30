@@ -12,7 +12,7 @@ import (
 
 func main() {
 	log.SetFlags(0)
-	providerFlag := flag.String("provider", "", "override FAMILYUP_LLM_PROVIDER (mock or nvidia)")
+	providerFlag := flag.String("provider", "", "override FAMILYUP_LLM_PROVIDER (e.g. nvidia)")
 	modelFlag := flag.String("model", "", "override NVIDIA_MODEL")
 	flag.Parse()
 

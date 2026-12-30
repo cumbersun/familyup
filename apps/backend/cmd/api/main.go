@@ -1,15 +1,16 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
 	"github.com/cumbersun/familyup/apps/backend/internal/family"
+	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 	"github.com/cumbersun/familyup/apps/backend/internal/stt"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -47,12 +48,23 @@ func main() {
 		sessions := auth.New(db)
 		server.AddRoutes(sessions.Routes())
 		server.AddRoutes(family.Routes(db, sessions))
-		provider := family.PrototypeProvider(strings.ToLower(strings.TrimSpace(os.Getenv("FAMILYUP_LLM_PROVIDER"))))
-		server.AddRoutes(family.SafetyRoutes(db, sessions, provider))
-		server.AddRoutes(family.AdvisorRoutes(db, sessions, provider))
+		var llmProvider llm.Provider
+		if llmCfg, err := llm.ConfigFromEnv(); err != nil {
+			log.Printf("LLM configuration error: %v", err)
+		} else if p, err := llm.New(llmCfg); err == nil {
+			llmProvider = p
+		} else if !errors.Is(err, llm.ErrNotConfigured) {
+			log.Printf("LLM provider disabled: %v", err)
+		}
+		server.AddRoutes(family.SafetyRoutes(db, sessions, llmProvider))
+		server.AddRoutes(family.AdvisorRoutes(db, sessions, llmProvider))
 		var sttProvider stt.Provider
-		if sttCfg, err := stt.ConfigFromEnv(); err == nil {
-			sttProvider, _ = stt.New(sttCfg)
+		if sttCfg, err := stt.ConfigFromEnv(); err != nil {
+			log.Printf("STT configuration error: %v", err)
+		} else if p, err := stt.New(sttCfg); err == nil {
+			sttProvider = p
+		} else if !errors.Is(err, stt.ErrNotConfigured) {
+			log.Printf("STT provider disabled: %v", err)
 		}
 		server.AddRoutes(family.SpeechRoutes(db, sessions, sttProvider))
 	}

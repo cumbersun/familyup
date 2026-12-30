@@ -7,12 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/knowledge"
+	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
-const diaryObservation = "模拟观察：这是一条家长报告。可以在当前对话中补充当时发生的事和孩子的反应。"
+const diaryAnalysisSystemPrompt = "你是面向中国 3–6 岁儿童家长的成长记录观察助手。请基于家长记录的日记原文，用温和、简短的中文总结可观察到的孩子表现与情绪线索，并给出 1 个可在日常尝试的小步骤。区分家长报告与观察推断，不编造医学诊断或研究结论。"
 
 type diaryAnalysis struct {
 	Epoch            int64             `json:"invalidationEpoch"`
@@ -21,10 +23,10 @@ type diaryAnalysis struct {
 	Delivery         string            `json:"delivery"`
 	OutputChecked    bool              `json:"outputChecked,omitempty"`
 	State            string            `json:"state"`
+	Code             string            `json:"code,omitempty"`
 	Revision         int64             `json:"revision"`
 	Observation      string            `json:"observation,omitempty"`
 	Notice           string            `json:"notice,omitempty"`
-	Simulated        bool              `json:"simulated,omitempty"`
 	ScienceCitations []scienceCitation `json:"scienceCitations,omitempty"`
 	KnowledgeVersion string            `json:"knowledgeVersion,omitempty"`
 }
@@ -81,13 +83,16 @@ func currentDiaryAnalysis(ctx context.Context, tx *sql.Tx, familyID string, reco
 		return result, err
 	}
 	canRelease := result.State == "completed" && result.SafetyState == "completed" &&
-		result.Risk == "allowed" && result.OutputChecked && result.Observation == diaryObservation
+		result.Risk == "allowed" && result.OutputChecked && strings.TrimSpace(result.Observation) != ""
 	result.OutputChecked = false
 	if canRelease {
 		result.Delivery = "available"
 	} else {
-		result.Observation, result.Notice, result.KnowledgeVersion = "", "", ""
+		result.Observation, result.KnowledgeVersion = "", ""
 		result.ScienceCitations = nil
+		if result.Code != "feature_coming_soon" {
+			result.Notice = ""
+		}
 	}
 	return result, nil
 }
@@ -175,11 +180,11 @@ func openDiaryConversation(w http.ResponseWriter, r *http.Request, tx *sql.Tx, f
 	writeAdvisor(w, r, tx, item, err)
 }
 
-func AnalyzeDiary(ctx context.Context, db *sql.DB, claim Claim, simulated bool) error {
-	return AnalyzeDiaryWithKnowledge(ctx, db, claim, simulated, defaultKnowledgeLibrary())
+func AnalyzeDiary(ctx context.Context, db *sql.DB, claim Claim, provider llm.Provider) error {
+	return AnalyzeDiaryWithKnowledge(ctx, db, claim, provider, defaultKnowledgeLibrary())
 }
 
-func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, simulated bool, library *knowledge.Library) error {
+func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, provider llm.Provider, library *knowledge.Library) error {
 	var record sourceRecord
 	var epoch int64
 	var userID string
@@ -199,18 +204,38 @@ func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, sim
 		return err
 	}
 	record.Entry = "diary"
-	result := diaryAnalysis{State: "failed", Revision: record.Revision, Notice: safetyNotice("safety_unavailable")}
-	if simulated {
-		safety := prototypeSafety(ctx, nil, record)
-		result.State, result.Notice, result.Simulated = safety.State, safetyNotice(safety.Code), true
-		if safety.Code == "" {
-			result.Observation = diaryObservation
+	result := diaryAnalysis{State: "failed", Revision: record.Revision}
+	if risk := checkInputRisk(record.Text); risk != "" {
+		result.State = "completed"
+		result.Code = risk
+		result.Notice = safetyNotice(risk)
+	} else if provider == nil {
+		result.Code = "feature_coming_soon"
+		result.Notice = safetyNotice("feature_coming_soon")
+	} else {
+		resp, genErr := provider.Generate(ctx, llm.Request{
+			SystemPrompt:  diaryAnalysisSystemPrompt,
+			Messages:      []llm.Message{{Role: llm.RoleUser, Content: record.Text}},
+			PromptVersion: "diary-analysis-v1",
+			MaxTokens:     384,
+		})
+		switch {
+		case genErr != nil:
+			result.Code = "generation_unavailable"
+			result.Notice = safetyNotice("generation_unavailable")
+		case !validModelOutput(resp):
+			result.Code = "output_unverified"
+			result.Notice = safetyNotice("output_unverified")
+		default:
+			result.State = "completed"
+			result.Observation = strings.TrimSpace(resp.Content)
+			result.OutputChecked = true
 			state, err := readProfile(ctx, db, userID)
 			if err != nil {
 				return err
 			}
 			if age, precise := state.Profile.exactGuidanceAge(); precise && needsScienceSearch(record.Text) {
-				outcome := retrieveScience(ctx, library, age, record.Text, nil)
+				outcome := retrieveScience(ctx, library, age, record.Text, provider)
 				result.KnowledgeVersion = outcome.KnowledgeVersion
 				if outcome.Verified {
 					result.ScienceCitations = outcome.Citations
@@ -221,9 +246,6 @@ func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, sim
 			}
 		}
 	}
-	// The simulated observation is an exact reviewed template. Citation text
-	// is exposed only when retrieval has verified the complete citation set.
-	result.OutputChecked = result.State == "completed" && result.Observation == diaryObservation
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return err

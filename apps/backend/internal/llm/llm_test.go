@@ -12,13 +12,14 @@ import (
 )
 
 func TestConfigAndProviderSwitching(t *testing.T) {
-	// Default switches to mock.
-	p, err := New(Config{})
-	if err != nil {
-		t.Fatalf("default provider failed: %v", err)
+	// Unconfigured provider returns ErrNotConfigured (no mock fallback).
+	if _, err := New(Config{}); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured when provider is empty, got %v", err)
 	}
-	if p.Name() != ProviderMock || !p.Simulated() {
-		t.Fatalf("expected mock simulated provider, got name=%s simulated=%v", p.Name(), p.Simulated())
+
+	// Mock provider is no longer supported.
+	if _, err := New(Config{Provider: "mock"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for removed mock provider, got %v", err)
 	}
 
 	// NVIDIA requires server-side API key.
@@ -40,7 +41,7 @@ func TestConfigAndProviderSwitching(t *testing.T) {
 		t.Fatalf("expected ErrInvalidConfig for unsupported provider, got %v", err)
 	}
 
-	// Valid NVIDIA config switches cleanly and reports Simulated() == false.
+	// Valid NVIDIA config initializes cleanly.
 	nv, err := New(Config{
 		Provider:      ProviderNvidia,
 		NvidiaAPIKey:  "nvapi-fictional-secret-key",
@@ -51,8 +52,8 @@ func TestConfigAndProviderSwitching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid nvidia config failed: %v", err)
 	}
-	if nv.Name() != ProviderNvidia || nv.Simulated() || nv.Model() != "meta/llama-3.3-70b-instruct" {
-		t.Fatalf("unexpected nvidia provider metadata: name=%s simulated=%v model=%s", nv.Name(), nv.Simulated(), nv.Model())
+	if nv.Name() != ProviderNvidia || nv.Model() != "meta/llama-3.3-70b-instruct" {
+		t.Fatalf("unexpected nvidia provider metadata: name=%s model=%s", nv.Name(), nv.Model())
 	}
 }
 
@@ -73,54 +74,6 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("FAMILYUP_LLM_TIMEOUT", "not-a-duration")
 	if _, err := ConfigFromEnv(); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for invalid timeout, got %v", err)
-	}
-}
-
-func TestMockProviderNormalAndFaults(t *testing.T) {
-	mock := NewMock(MockOptions{
-		Model: "mock-v1",
-		Reply: "fictional gentle parenting guidance",
-	})
-	resp, err := mock.Generate(context.Background(), Request{
-		SystemPrompt:     "safety rules",
-		Messages:         []Message{{Role: RoleUser, Content: "fictional question"}},
-		PromptVersion:    "advisor-v1",
-		KnowledgeVersion: "sci-v1",
-		JSONMode:         true,
-	})
-	if err != nil {
-		t.Fatalf("mock Generate failed: %v", err)
-	}
-	if !resp.Simulated || resp.Provider != ProviderMock || resp.PromptVersion != "advisor-v1" || resp.KnowledgeVersion != "sci-v1" {
-		t.Fatalf("unexpected mock response metadata: %+v", resp)
-	}
-	if !json.Valid([]byte(resp.Content)) {
-		t.Fatalf("expected valid JSON content in JSONMode, got %q", resp.Content)
-	}
-
-	// Simulated rate-limit fault.
-	rateLimited := NewMock(MockOptions{
-		Fault: &ProviderError{
-			Kind:       ErrRateLimited,
-			Provider:   ProviderMock,
-			Code:       "rate_limited",
-			StatusCode: http.StatusTooManyRequests,
-			RetryAfter: 5 * time.Second,
-			Retryable:  true,
-		},
-	})
-	probe := Probe(context.Background(), rateLimited)
-	if probe.OK || !probe.Simulated || probe.ErrorCode != "rate_limited" || probe.StatusCode != 429 || !probe.Retryable {
-		t.Fatalf("unexpected mock rate-limit probe: %+v", probe)
-	}
-
-	// Simulated timeout via delay + short context deadline.
-	slow := NewMock(MockOptions{Delay: 200 * time.Millisecond})
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	_, err = slow.Generate(ctx, Request{Messages: []Message{{Role: RoleUser, Content: "ping"}}})
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("expected ErrTimeout, got %v", err)
 	}
 }
 
@@ -187,7 +140,7 @@ func TestNvidiaAdapterSuccessToolCallsAndErrorHandling(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Generate failed: %v", err)
 		}
-		if resp.Simulated || resp.Provider != ProviderNvidia || resp.Model != DefaultNvidiaModel {
+		if resp.Provider != ProviderNvidia || resp.Model != DefaultNvidiaModel {
 			t.Fatalf("unexpected response metadata: %+v", resp)
 		}
 		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "search_knowledge" || resp.Usage.TotalTokens != 30 {

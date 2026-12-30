@@ -8,7 +8,7 @@ import {
   type DiaryAnalysis, type DiaryEntry, type DiarySafety,
 } from './diary';
 import { deleteDiary } from './governance';
-import { requestMicrophoneAccess, transcribeDiaryAudio } from './speech';
+import { voiceRecordingSupported } from './speech';
 
 export function DiaryScreen({
   token, onDirtyChange, onExit, onContinue, suspended = false,
@@ -270,19 +270,11 @@ export function DiaryScreen({
   }
 
   function voiceInput() {
-    void run(async signal => {
-      setNotice('');
-      const permission = await requestMicrophoneAccess();
-      if (signal.aborted) return;
-      if (permission !== 'granted') {
-        setError('麦克风权限被拒绝，已保留当前草稿，可直接使用文本输入。');
-        return;
-      }
-      const result = await transcribeDiaryAudio(token, signal);
-      if (signal.aborted) return;
-      setText(previous => (previous.trim() ? `${previous.trim()}\n${result.text}` : result.text));
-      setNotice(result.notice ?? '语音已转为文字，请检查和编辑后再保存。');
-    }, '语音识别失败，已保留当前草稿，可改用文本输入或重试。');
+    if (!voiceRecordingSupported) {
+      setError('');
+      setNotice('语音转文字即将开放，请直接使用文本输入。');
+      return;
+    }
   }
 
   if (page === 'edit') {
@@ -291,7 +283,7 @@ export function DiaryScreen({
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Button title="返回" disabled={busy} onPress={exitEditor} />
           <Text accessibilityRole="header" style={styles.title}>{active ? '编辑日记' : '新日记'}</Text>
-          <Button title={busy ? '处理中…' : '语音转文字'} disabled={busy} onPress={voiceInput} />
+          <Button title={busy ? '处理中…' : voiceRecordingSupported ? '语音转文字' : '语音转文字（即将开放）'} disabled={busy} onPress={voiceInput} />
           <TextInput accessibilityLabel="日记原文" placeholder="记录今天的经历" multiline
             value={text} onChangeText={setText} maxLength={16000}
             editable={!busy} style={[styles.input, styles.body]} textAlignVertical="top" />
@@ -327,21 +319,22 @@ export function DiaryScreen({
         <Text selectable>{current.text}</Text>
         {notice ? <Text accessibilityLiveRegion="polite">{notice}</Text> : null}
         {!check ? <Text accessibilityLiveRegion="polite">正在检查安全风险…</Text> : null}
-        {check?.notice ? <Text accessibilityLiveRegion="polite">{check.notice}</Text> : null}
+        {check?.code === 'feature_coming_soon' ? <Text accessibilityLiveRegion="polite">即将开放</Text> : check?.notice ? <Text accessibilityLiveRegion="polite">{check.notice}</Text> : null}
         {check?.risk === 'allowed' ? <Text>安全检查已完成，可以继续查看通过检查的分析。</Text> : null}
-        {check?.state === 'failed' ? <Text>安全检查暂不可用。</Text> : null}
-        {check?.state === 'failed' ? <Button title="重试安全检查" disabled={busy}
+        {check?.state === 'failed' && check.code !== 'feature_coming_soon' ? <Text>安全检查暂不可用。</Text> : null}
+        {check?.state === 'failed' && check.code !== 'feature_coming_soon' ? <Button title="重试安全检查" disabled={busy}
           onPress={() => { setCheck(null); setSafetyAttempt(value => value + 1); }} /> : null}
         <Text accessibilityRole="header" style={styles.section}>日记分析</Text>
         {analysis?.state === 'pending' && <Text accessibilityLiveRegion="polite">等待分析…</Text>}
         {analysis?.state === 'running' && <Text accessibilityLiveRegion="polite">分析中…</Text>}
-        {analysis?.state === 'failed' && <Text accessibilityLiveRegion="polite">分析失败，原文仍保留。</Text>}
+        {analysis?.state === 'failed' && analysis.code === 'feature_coming_soon' && <Text accessibilityLiveRegion="polite">即将开放</Text>}
+        {analysis?.state === 'failed' && analysis.code !== 'feature_coming_soon' && <Text accessibilityLiveRegion="polite">分析失败，原文仍保留。</Text>}
         {canDisplay && analysis.observation ? <Text>{analysis.observation}</Text> : null}
         {canDisplay && analysis.notice ? <Text>{analysis.notice}</Text> : null}
         {analysis?.state === 'completed' && !canDisplay ? <Text>当前暂无可展示的普通分析。</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
         {analysisLoadFailed ? <Text accessibilityLiveRegion="polite">分析状态暂不可读，可返回重新打开详情。</Text> : null}
-        {analysis?.state !== 'pending' && analysis?.state !== 'running' && (
+        {analysis?.state !== 'pending' && analysis?.state !== 'running' && analysis?.code !== 'feature_coming_soon' && (
           <Button title={analysis?.state === 'failed' ? '重试分析' : analysis?.state === 'completed' ? '重新分析' : '分析日记'}
             disabled={busy} onPress={() => startAnalysis(current.id)} />
         )}

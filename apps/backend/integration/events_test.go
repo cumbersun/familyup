@@ -11,7 +11,7 @@ import (
 
 func TestEventExtractionFromBothEntries(t *testing.T) {
 	db := openTestDB(t)
-	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
+	owner := newQueueFixture(t, db, newTestLLMProvider(""))
 	other := newQueueFixture(t, db)
 	var conversation struct{ ID string }
 	owner.call(t, http.MethodPost, "/advisor/conversations", owner.token,

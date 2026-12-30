@@ -13,7 +13,7 @@ import (
 
 func TestDiaryOrderAndOriginalIntegrity(t *testing.T) {
 	db := openTestDB(t)
-	provider := family.PrototypeProvider("")
+	provider := newTestLLMProvider("")
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db, provider)
 	type diary struct {
@@ -72,11 +72,11 @@ func TestDiaryOrderAndOriginalIntegrity(t *testing.T) {
 func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	db := openTestDB(t)
 	var prompt []llm.Message
-	valid := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
-	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+	valid := newTestLLMProvider("观察到孩子尝试独立穿衣，可以在下次给孩子留出充足时间并鼓励他的努力。")
+	provider := newTestLLMProviderFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		prompt = req.Messages
 		return valid.Generate(ctx, req)
-	}})
+	})
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db)
 	var stored struct{ ID string }
@@ -97,8 +97,8 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	}
 	path := "/diary/" + stored.ID + "/analysis"
 	type status struct {
-		State, Observation, SafetyState, Risk, Delivery string
-		Revision                                        int
+		State, Code, Notice, Observation, SafetyState, Risk, Delivery string
+		Revision                                                      int
 	}
 	var result status
 	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
@@ -120,16 +120,16 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 	if result.State != "running" {
 		t.Fatalf("expected running analysis, got %s", result.State)
 	}
-	if err := family.AnalyzeDiary(t.Context(), db, failed, false); err != nil {
+	if err := family.AnalyzeDiary(t.Context(), db, failed, nil); err != nil {
 		t.Fatal(err)
 	}
 	owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
-	if result.State != "failed" || result.Observation != "" {
-		t.Fatal("provider failure did not leave the analysis in a retryable state")
+	if result.State != "failed" || result.Code != "feature_coming_soon" || result.Notice != "即将开放" || result.Observation != "" {
+		t.Fatalf("unconfigured provider did not return coming soon state: %+v", result)
 	}
 	for _, key := range []string{"retry-analysis", "new-analysis"} {
 		start(key)
-		if err := family.AnalyzeDiary(t.Context(), db, claim("analyze_diary"), true); err != nil {
+		if err := family.AnalyzeDiary(t.Context(), db, claim("analyze_diary"), provider); err != nil {
 			t.Fatal(err)
 		}
 		owner.call(t, http.MethodGet, path, owner.token, nil, nil, http.StatusOK, &result)
@@ -195,7 +195,7 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 
 func TestMVPOptionalTitlesAndRequiredBody(t *testing.T) {
 	db := openTestDB(t)
-	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
+	owner := newQueueFixture(t, db, newTestLLMProvider(""))
 	longTitle := strings.Repeat("标", 121)
 	var diary, sameDiary struct{ ID, Title, Text string }
 	diaryKey := map[string]string{"Idempotency-Key": "mvp-optional-diary-title"}

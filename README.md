@@ -81,7 +81,7 @@ go run ./cmd/migrate status
 
 ### 模型适配与探测
 
-后端模型适配器支持通过服务端环境变量 `FAMILYUP_LLM_PROVIDER` 在 `mock`（默认，本地模拟）和 `nvidia`（NVIDIA NIM OpenAI 兼容接口）间切换。`NVIDIA_API_KEY` 仅配置在服务端，客户端不持有模型密钥。可通过 `NVIDIA_MODEL`（默认候选 `meta/llama-3.3-70b-instruct`）与 `FAMILYUP_LLM_TIMEOUT`（默认 `30s`）调整参数，并在 `apps/backend` 中运行 `go run ./cmd/llmprobe` 输出脱敏探测结果（显式标明 `simulated`）。
+后端模型适配器通过服务端环境变量 `FAMILYUP_LLM_PROVIDER` 配置真实供应商（例如 `nvidia`，NVIDIA NIM OpenAI 兼容接口）；未配置时相关 AI 功能在前端显示「即将开放」，不再提供模拟回复。`NVIDIA_API_KEY` 仅配置在服务端，客户端不持有模型密钥。可通过 `NVIDIA_MODEL`（默认候选 `meta/llama-3.3-70b-instruct`）与 `FAMILYUP_LLM_TIMEOUT`（默认 `30s`）调整参数，并在 `apps/backend` 中运行 `go run ./cmd/llmprobe` 输出脱敏探测结果。
 
 ## 当前状态
 

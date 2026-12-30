@@ -51,6 +51,7 @@ export async function checkDiary(token: string, signal: AbortSignal, id: string)
 
 export type DiaryAnalysis = {
   state: 'idle' | 'pending' | 'running' | 'completed' | 'failed';
+  code?: string;
   revision: number;
   safetyState: "unchecked" | "completed" | "failed";
   risk: "allowed" | "response_required" | "unknown";

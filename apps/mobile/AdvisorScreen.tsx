@@ -373,14 +373,14 @@ export function AdvisorScreen({
                 <Button title="记录实践反馈" disabled={busy || !!draft.trim()} onPress={() => setFeedbackFor(item.id)} />
               </>
             ) : null}
-            {item.result.notice ? <Text>{item.result.notice}</Text> : null}
+            {item.result.code === 'feature_coming_soon' ? <Text>即将开放</Text> : item.result.notice ? <Text>{item.result.notice}</Text> : null}
             {item.result.state === 'generating' && <Text accessibilityLiveRegion="polite">回复生成中…</Text>}
             {item.result.state === 'generating' && generation?.id === item.id &&
               <Button title="取消回复" onPress={() => void stopReply(item)} />}
             {item.result.state === 'generating' && !busy && <Button title="刷新消息" onPress={refresh} />}
             {item.result.state === 'cancelled' && <Text>回复已取消，原文已保留。</Text>}
             {item.result.state === 'invalidated' && <Text>此前的回复已失效。可基于当前有效来源重新生成。</Text>}
-            {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) ? (
+            {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) && item.result.code !== 'feature_coming_soon' ? (
               <Button title={item.result.state === 'pending' ? '生成回复' : item.result.state === 'invalidated' ? '重新生成' : '重试回复'}
                 disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。')} />
             ) : null}

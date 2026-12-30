@@ -3,6 +3,7 @@ import { request } from './auth';
 export type Conversation = { id: string; cursor: string; title: string };
 export type Reply = {
   state: 'pending' | 'generating' | 'failed' | 'completed' | 'cancelled' | 'invalidated';
+  code?: string;
   reply?: string;
   notice?: string;
   contextSources?: { id: string; revision: number }[];

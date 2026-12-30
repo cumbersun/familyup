@@ -36,7 +36,7 @@ func SpeechRoutes(db *sql.DB, sessions *auth.Service, provider stt.Provider) []r
 					return
 				}
 				if provider == nil {
-					profileError(w, r, http.StatusServiceUnavailable, "stt_unavailable")
+					profileError(w, r, http.StatusNotImplemented, "feature_coming_soon")
 					return
 				}
 				var input transcribeInput

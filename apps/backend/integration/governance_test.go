@@ -10,7 +10,7 @@ import (
 
 func TestDataGovernanceDeletionRevocationAndCleanup(t *testing.T) {
 	db := openTestDB(t)
-	provider := family.PrototypeProvider("")
+	provider := newTestLLMProvider("")
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db, provider)
 	queue := family.Queue{DB: db, LeaseDuration: time.Minute}

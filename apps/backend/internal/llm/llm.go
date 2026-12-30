@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	ProviderMock   = "mock"
 	ProviderNvidia = "nvidia"
 
 	DefaultNvidiaBaseURL = "https://integrate.api.nvidia.com/v1"
@@ -21,6 +20,7 @@ const (
 )
 
 var (
+	ErrNotConfigured   = errors.New("llm provider not configured")
 	ErrInvalidConfig   = errors.New("invalid llm configuration")
 	ErrUnauthorized    = errors.New("llm authentication failed")
 	ErrRateLimited     = errors.New("llm rate limited")
@@ -80,7 +80,6 @@ type Response struct {
 	Model            string        `json:"model"`
 	PromptVersion    string        `json:"promptVersion,omitempty"`
 	KnowledgeVersion string        `json:"knowledgeVersion,omitempty"`
-	Simulated        bool          `json:"simulated"`
 	FinishReason     string        `json:"finishReason,omitempty"`
 	Usage            Usage         `json:"usage"`
 	Latency          time.Duration `json:"latencyMs"`
@@ -110,7 +109,6 @@ func (e *ProviderError) Unwrap() error {
 type Provider interface {
 	Name() string
 	Model() string
-	Simulated() bool
 	Generate(ctx context.Context, req Request) (Response, error)
 }
 
@@ -132,9 +130,6 @@ func ConfigFromEnv() (Config, error) {
 		NvidiaModel:   strings.TrimSpace(os.Getenv("NVIDIA_MODEL")),
 		Timeout:       DefaultTimeout,
 	}
-	if cfg.Provider == "" {
-		cfg.Provider = ProviderMock
-	}
 	if cfg.NvidiaBaseURL == "" {
 		cfg.NvidiaBaseURL = DefaultNvidiaBaseURL
 	}
@@ -155,7 +150,7 @@ func ConfigFromEnv() (Config, error) {
 func New(cfg Config) (Provider, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {
-		provider = ProviderMock
+		return nil, ErrNotConfigured
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -163,10 +158,6 @@ func New(cfg Config) (Provider, error) {
 	}
 
 	switch provider {
-	case ProviderMock:
-		return NewMock(MockOptions{
-			Model: cfg.NvidiaModel,
-		}), nil
 	case ProviderNvidia:
 		baseURL := strings.TrimSpace(cfg.NvidiaBaseURL)
 		if baseURL == "" {
@@ -215,7 +206,6 @@ func validateEndpointURL(raw string) error {
 type ProbeResult struct {
 	Provider   string `json:"provider"`
 	Model      string `json:"model"`
-	Simulated  bool   `json:"simulated"`
 	OK         bool   `json:"ok"`
 	LatencyMs  int64  `json:"latencyMs"`
 	ErrorCode  string `json:"errorCode,omitempty"`
@@ -235,13 +225,11 @@ func Probe(ctx context.Context, p Provider) ProbeResult {
 	result := ProbeResult{
 		Provider:  p.Name(),
 		Model:     p.Model(),
-		Simulated: p.Simulated(),
 		LatencyMs: time.Since(start).Milliseconds(),
 	}
 	if err == nil {
 		result.OK = true
 		result.Model = resp.Model
-		result.Simulated = resp.Simulated
 		return result
 	}
 	var pErr *ProviderError

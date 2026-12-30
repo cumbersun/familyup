@@ -3,13 +3,11 @@ package integration
 import (
 	"net/http"
 	"testing"
-
-	"github.com/cumbersun/familyup/apps/backend/internal/family"
 )
 
 func TestProfileAgePrecisionAndGeneralGuidance(t *testing.T) {
 	db := openTestDB(t)
-	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
+	owner := newQueueFixture(t, db, newTestLLMProvider(""))
 	type profileAge struct {
 		AgeKind                     string
 		AgeAsOf                     string

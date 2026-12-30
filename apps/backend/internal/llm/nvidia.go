@@ -64,9 +64,8 @@ func NewNvidia(cfg NvidiaConfig) (*NvidiaProvider, error) {
 	}, nil
 }
 
-func (n *NvidiaProvider) Name() string    { return ProviderNvidia }
-func (n *NvidiaProvider) Model() string   { return n.model }
-func (n *NvidiaProvider) Simulated() bool { return false }
+func (n *NvidiaProvider) Name() string  { return ProviderNvidia }
+func (n *NvidiaProvider) Model() string { return n.model }
 
 type openAIMessage struct {
 	Role       string `json:"role"`
@@ -271,7 +270,6 @@ func (n *NvidiaProvider) Generate(ctx context.Context, req Request) (Response, e
 		Model:            modelName,
 		PromptVersion:    req.PromptVersion,
 		KnowledgeVersion: req.KnowledgeVersion,
-		Simulated:        false,
 		FinishReason:     choice.FinishReason,
 		Usage: Usage{
 			PromptTokens:     decoded.Usage.PromptTokens,

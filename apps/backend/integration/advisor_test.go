@@ -6,15 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cumbersun/familyup/apps/backend/internal/family"
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 )
 
 func TestAdvisorHistoryAndRetry(t *testing.T) {
 	db := openTestDB(t)
 	calls := 0
-	valid := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
-	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+	valid := newTestLLMProvider("可以先记录发生的情境和孩子的反应，下次再一起回顾。")
+	provider := newTestLLMProviderFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		calls++
 		if calls == 1 {
 			return llm.Response{}, llm.ErrUnavailable
@@ -23,7 +22,7 @@ func TestAdvisorHistoryAndRetry(t *testing.T) {
 			t.Fatal("second turn did not receive history")
 		}
 		return valid.Generate(ctx, req)
-	}})
+	})
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db, provider)
 	const conversations = "/advisor/conversations"
@@ -85,11 +84,11 @@ func TestAdvisorHistoryAndRetry(t *testing.T) {
 func TestAdvisorUsesOnlyRelevantEffectiveWholeContext(t *testing.T) {
 	db := openTestDB(t)
 	var prompt []llm.Message
-	valid := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
-	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+	valid := newTestLLMProvider("可以先记录发生的情境和孩子的反应，下次再一起回顾。")
+	provider := newTestLLMProviderFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		prompt = req.Messages
 		return valid.Generate(ctx, req)
-	}})
+	})
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db)
 	save := func(f queueFixture, key, text string) string {
@@ -137,7 +136,7 @@ func TestAdvisorUsesOnlyRelevantEffectiveWholeContext(t *testing.T) {
 
 func TestAdvisorSuggestionAndPracticeFeedback(t *testing.T) {
 	db := openTestDB(t)
-	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
+	owner := newQueueFixture(t, db, newTestLLMProvider("建议：可以参考前面相关记录中的情境，选择一个孩子愿意尝试的小步骤。"))
 	other := newQueueFixture(t, db)
 	var source struct{ ID string }
 	owner.call(t, http.MethodPost, "/sources", owner.token, map[string]string{"Idempotency-Key": "practice-diary"},
@@ -162,7 +161,7 @@ func TestAdvisorSuggestionAndPracticeFeedback(t *testing.T) {
 		}
 	}
 	owner.call(t, http.MethodPost, "/advisor/messages/"+question.ID+"/reply", owner.token, nil, nil, http.StatusOK, &result)
-	if !strings.HasPrefix(result.Reply, "模拟建议：") || len(result.ContextSources) != 1 || result.ContextSources[0].ID != source.ID ||
+	if !strings.HasPrefix(result.Reply, "建议：") || len(result.ContextSources) != 1 || result.ContextSources[0].ID != source.ID ||
 		result.ContextSources[0].Revision != 1 {
 		t.Fatal("expected a grounded suggestion with a source revision")
 	}
@@ -187,13 +186,13 @@ func TestAdvisorSuggestionAndPracticeFeedback(t *testing.T) {
 func TestAdvisorCancellationAndInvalidatedHistory(t *testing.T) {
 	db := openTestDB(t)
 	var duringGeneration func()
-	mock := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
-	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+	base := newTestLLMProvider("可以先记录发生的情境和孩子的反应，下次再一起回顾。")
+	provider := newTestLLMProviderFunc(func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		if duringGeneration != nil {
 			duringGeneration()
 		}
-		return mock.Generate(ctx, req)
-	}})
+		return base.Generate(ctx, req)
+	})
 	owner := newQueueFixture(t, db, provider)
 	other := newQueueFixture(t, db, provider)
 	var conversation, message struct{ ID string }
@@ -251,5 +250,49 @@ func TestAdvisorCancellationAndInvalidatedHistory(t *testing.T) {
 	owner.call(t, http.MethodPost, reply, owner.token, next, nil, http.StatusOK, &state)
 	if state.State != "invalidated" || state.Reply != "" {
 		t.Fatalf("old request key replayed previous reply: %+v", state)
+	}
+}
+
+func TestAdvisorWithRealNvidiaProviderAndUnconfiguredComingSoon(t *testing.T) {
+	db := openTestDB(t)
+	const expectedReply = "可以蹲下来先回应孩子的情绪，再一起商量一个今天愿意尝试的小步骤。"
+	nvProvider := newTestNvidiaProvider(t, expectedReply)
+
+	// 1. Real NvidiaProvider generates advisor replies cleanly without being blocked.
+	owner := newQueueFixture(t, db, nvProvider)
+	var conv, msg struct{ ID string }
+	owner.call(t, http.MethodPost, "/advisor/conversations", owner.token,
+		map[string]string{"Idempotency-Key": "nv-chat"}, nil, http.StatusOK, &conv)
+	owner.call(t, http.MethodPost, "/advisor/conversations/"+conv.ID+"/messages", owner.token,
+		map[string]string{"Idempotency-Key": "nv-msg"},
+		map[string]string{"text": "孩子睡前不肯收玩具，我该怎么引导？"}, http.StatusOK, &msg)
+	var reply struct {
+		State  string `json:"state"`
+		Code   string `json:"code"`
+		Reply  string `json:"reply"`
+		Notice string `json:"notice"`
+	}
+	owner.call(t, http.MethodPost, "/advisor/messages/"+msg.ID+"/reply", owner.token, nil, nil, http.StatusOK, &reply)
+	if reply.State != "completed" || reply.Code != "" || reply.Reply != expectedReply {
+		t.Fatalf("expected nvidia provider to generate reply, got %+v", reply)
+	}
+
+	// 2. Unconfigured LLM (nil provider) returns feature_coming_soon with "即将开放".
+	unconfigured := newQueueFixture(t, db, nil)
+	var conv2, msg2 struct{ ID string }
+	unconfigured.call(t, http.MethodPost, "/advisor/conversations", unconfigured.token,
+		map[string]string{"Idempotency-Key": "unconf-chat"}, nil, http.StatusOK, &conv2)
+	unconfigured.call(t, http.MethodPost, "/advisor/conversations/"+conv2.ID+"/messages", unconfigured.token,
+		map[string]string{"Idempotency-Key": "unconf-msg"},
+		map[string]string{"text": "孩子今天不想去幼儿园"}, http.StatusOK, &msg2)
+	reply = struct {
+		State  string `json:"state"`
+		Code   string `json:"code"`
+		Reply  string `json:"reply"`
+		Notice string `json:"notice"`
+	}{}
+	unconfigured.call(t, http.MethodPost, "/advisor/messages/"+msg2.ID+"/reply", unconfigured.token, nil, nil, http.StatusOK, &reply)
+	if reply.State != "failed" || reply.Code != "feature_coming_soon" || reply.Notice != "即将开放" || reply.Reply != "" {
+		t.Fatalf("expected coming soon when LLM is unconfigured, got %+v", reply)
 	}
 }
