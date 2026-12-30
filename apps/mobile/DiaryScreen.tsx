@@ -1,3 +1,4 @@
+import { ScienceReferences } from './ScienceReferences';
 import { Button, confirmDiscard, Text, TextInput, palette, titleFont } from './appearance';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
@@ -11,9 +12,10 @@ import { deleteDiary } from './governance';
 import { voiceRecordingSupported } from './speech';
 
 export function DiaryScreen({
-  token, onDirtyChange, onExit, onContinue, suspended = false,
+  token, invalidationEpoch, onDirtyChange, onExit, onContinue, suspended = false,
 }: {
   token: string;
+  invalidationEpoch?: number;
   suspended?: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onExit: () => void;
@@ -133,45 +135,49 @@ export function DiaryScreen({
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [activeId, activeRevision, page, safetyAttempt, suspended, token]);
+  }, [activeId, activeRevision, invalidationEpoch, page, safetyAttempt, suspended, token]);
 
   useEffect(() => {
     if (suspended || page !== 'detail' || !activeId) return;
     const controller = new AbortController();
-    let inFlight = false;
+    let request: AbortController | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     async function read() {
-      if (inFlight || !activeId) return;
-      inFlight = true;
-      const timeout = setTimeout(() => {
-        controller.abort();
+      if (request || !activeId) return;
+      const current = new AbortController();
+      request = current;
+      timeout = setTimeout(() => {
+        current.abort();
         setAnalysisLoadFailed(true);
       }, 8000);
       try {
-        const result = await readDiaryAnalysis(token, controller.signal, activeId);
-        if (!controller.signal.aborted) {
+        const result = await readDiaryAnalysis(token, current.signal, activeId);
+        if (!controller.signal.aborted && !current.signal.aborted) {
           if (result.revision === activeRevision) {
-            setAnalysis(previous => result.state === 'idle' &&
-              (previous?.state === 'pending' || previous?.state === 'running') ? previous : result);
+            setAnalysis(result);
             setAnalysisLoadFailed(false);
           } else {
+            setAnalysis(null);
             setAnalysisLoadFailed(true);
           }
         }
       } catch {
-        if (!controller.signal.aborted) setAnalysisLoadFailed(true);
+        if (!controller.signal.aborted && !current.signal.aborted) setAnalysisLoadFailed(true);
       } finally {
         clearTimeout(timeout);
-        inFlight = false;
+        request = undefined;
       }
     }
     void read();
     const timer = analysisState === 'pending' || analysisState === 'running'
-      ? setInterval(() => { if (!controller.signal.aborted) void read(); }, 1200) : undefined;
+      ? setInterval(() => { void read(); }, 1200) : undefined;
     return () => {
       controller.abort();
+      request?.abort();
+      clearTimeout(timeout);
       clearInterval(timer);
     };
-  }, [activeId, activeRevision, analysisState, page, safetyEpoch, safetyState, suspended, token]);
+  }, [activeId, activeRevision, analysisState, invalidationEpoch, page, safetyEpoch, safetyState, suspended, token]);
 
   function startAnalysis(id: string) {
     void run(async signal => {
@@ -247,7 +253,19 @@ export function DiaryScreen({
       if (draftRequest.current?.text !== text || draftRequest.current.date !== date || draftRequest.current.title !== title) {
         draftRequest.current = { text, title, date, key: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
       }
-      const result = await saveDiary(token, signal, text, title, date, active, draftRequest.current.key);
+      let result: DiaryEntry;
+      try {
+        result = await saveDiary(token, signal, text, title, date, active, draftRequest.current.key);
+      } catch (failure) {
+        if (!(failure instanceof AuthError) || failure.status !== 409 || !active) throw failure;
+        const latest = await readDiary(token, signal, active.id);
+        if (signal.aborted) return;
+        setActive({ ...latest, recordedAt: active.recordedAt });
+        setEntries(previous => previous.map(entry => entry.id === latest.id
+          ? { ...latest, recordedAt: entry.recordedAt } : entry));
+        setNotice('该日记已在其他设备更新。下方草稿已保留。再次保存会将草稿应用到最新版。');
+        return;
+      }
       if (signal.aborted) return;
       const updated = active ? { ...result, recordedAt: active.recordedAt } : result;
       setActive(updated);
@@ -305,7 +323,8 @@ export function DiaryScreen({
   if (page === 'detail' && active) {
     const current = active;
     const canDisplay = check?.risk === 'allowed' && analysis?.delivery === 'available' &&
-      analysis.revision === current.revision && analysis.invalidationEpoch === check.invalidationEpoch;
+      analysis.revision === current.revision && analysis.invalidationEpoch === check.invalidationEpoch &&
+      (invalidationEpoch === undefined || analysis.invalidationEpoch >= invalidationEpoch);
     return (
       <ScrollView contentContainerStyle={styles.content}>
         <Button title="返回日记" disabled={busy} onPress={() => {
@@ -330,6 +349,7 @@ export function DiaryScreen({
         {analysis?.state === 'failed' && analysis.code === 'feature_coming_soon' && <Text accessibilityLiveRegion="polite">即将开放</Text>}
         {analysis?.state === 'failed' && analysis.code !== 'feature_coming_soon' && <Text accessibilityLiveRegion="polite">分析失败，原文仍保留。</Text>}
         {canDisplay && analysis.observation ? <Text>{analysis.observation}</Text> : null}
+        {canDisplay ? <ScienceReferences citations={analysis.scienceCitations} version={analysis.knowledgeVersion} /> : null}
         {canDisplay && analysis.notice ? <Text>{analysis.notice}</Text> : null}
         {analysis?.state === 'completed' && !canDisplay ? <Text>当前暂无可展示的普通分析。</Text> : null}
         {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}

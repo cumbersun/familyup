@@ -1,3 +1,4 @@
+import { ScienceReferences } from './ScienceReferences';
 import { Button, confirmDiscard, Text, TextInput, Landscape, palette, titleFont } from './appearance';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
@@ -14,9 +15,10 @@ function requestKey() {
 }
 
 export function AdvisorScreen({
-  token, guidanceAllowed, initialConversation, onReturnToDiary, onDirtyChange,
+  token, invalidationEpoch, guidanceAllowed, initialConversation, onReturnToDiary, onDirtyChange,
 }: {
   token: string;
+  invalidationEpoch?: number;
   guidanceAllowed: boolean;
   initialConversation?: Conversation;
   onReturnToDiary?: () => void;
@@ -52,6 +54,7 @@ export function AdvisorScreen({
     cancelling.current?.abort();
   }, []);
 
+  const [loadedEpoch, setLoadedEpoch] = useState(invalidationEpoch);
   useEffect(() => {
     const controller = new AbortController();
     const timeout = setTimeout(() => {
@@ -65,6 +68,7 @@ export function AdvisorScreen({
           const result = await listMessages(token, controller.signal, activeId);
           if (!controller.signal.aborted) {
             setMessages(result);
+            setLoadedEpoch(invalidationEpoch);
             setHasMore(result.length === 30);
           }
         } else if (!listLoaded.current) {
@@ -95,7 +99,7 @@ export function AdvisorScreen({
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [activeId, reload, token]);
+  }, [activeId, invalidationEpoch, reload, token]);
 
   function openConversation(item: Conversation | null) {
     if (item) {
@@ -144,13 +148,13 @@ export function AdvisorScreen({
     setReload(previous => previous + 1);
   }
 
-  async function run(action: (signal: AbortSignal) => Promise<void>, failure: string) {
+  async function run(action: (signal: AbortSignal) => Promise<void>, failure: string, timeoutMs = 12000) {
     if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
     setError('');
-    const timeout = setTimeout(() => controller.abort('timeout'), 12000);
+    const timeout = setTimeout(() => controller.abort('timeout'), timeoutMs);
     try {
       await action(controller.signal);
     } catch {
@@ -239,7 +243,7 @@ export function AdvisorScreen({
       setFeedbackFor(undefined);
       setMessages(previous => [{ ...item, result: { state: 'generating' } }, ...previous.filter(message => message.id !== item.id)]);
       await generate(item, signal);
-    }, '请求未完成。请查看消息状态并重试。');
+    }, '请求未完成。请查看消息状态并重试。', 60000);
   }
 
   function loadOlder() {
@@ -333,7 +337,7 @@ export function AdvisorScreen({
       <FlatList
         inverted
         contentContainerStyle={styles.list}
-        data={messages}
+        data={loadedEpoch === invalidationEpoch ? messages : []}
         keyExtractor={item => item.id}
         ListFooterComponent={footer}
         renderItem={({ item }) => (
@@ -343,6 +347,7 @@ export function AdvisorScreen({
             {item.result.reply ? (
               <>
                 <Text selectable>顾问建议 · {item.result.reply}</Text>
+                <ScienceReferences citations={item.result.scienceCitations} version={item.result.knowledgeVersion} />
                 {item.result.contextSources?.map((ref, index) => (
                   <Button key={ref.id} title={'查看本轮依据 ' + (index + 1)} disabled={busy} onPress={() => void run(async signal => {
                     let source;
@@ -382,7 +387,7 @@ export function AdvisorScreen({
             {item.result.state === 'invalidated' && <Text>此前的回复已失效。可基于当前有效来源重新生成。</Text>}
             {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) && item.result.code !== 'feature_coming_soon' ? (
               <Button title={item.result.state === 'pending' ? '生成回复' : item.result.state === 'invalidated' ? '重新生成' : '重试回复'}
-                disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。')} />
+                disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。', 55000)} />
             ) : null}
           </View>
         )}

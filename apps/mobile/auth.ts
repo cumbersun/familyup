@@ -72,6 +72,7 @@ export type FamilyProfile = {
 };
 
 export type ProfileState = {
+  invalidationEpoch?: number;
   policyVersion: string;
   consentGranted: boolean;
   consentGrantedAt?: string;

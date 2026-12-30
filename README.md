@@ -43,7 +43,7 @@ go build -o /tmp/familyup-worker ./cmd/worker
 /tmp/familyup-worker
 ```
 
-访问 `http://127.0.0.1:8080/healthz`，预期 HTTP 200 和 `{"status":"ok"}`。Worker 显示 `Worker started`，按 Ctrl+C 后显示 `Worker stopped` 并退出。数据库配置见[本地 PostgreSQL](#本地-postgresql)。
+访问 `http://127.0.0.1:8080/healthz`，预期 HTTP 200 和 `{"status":"ok"}`。App 的连接检查使用 `/readyz`，仅在配置的数据库可连接时返回 200。Worker 显示 `Worker started`，按 Ctrl+C 后显示 `Worker stopped` 并退出。数据库配置见[本地 PostgreSQL](#本地-postgresql)。
 
 ### App 手动验收
 
@@ -73,7 +73,7 @@ go run ./cmd/migrate up
 go run ./cmd/migrate status
 ```
 
-首次迁移应输出 `schema version: 7`。队列表含家庭、类型、幂等键、JSON 元数据、尝试次数和租约字段。原文创建和版本编辑与队列入队处于同一个数据库事务，任务 payload 不含原文。Worker 使用短租约领取可运行任务，异常退出后租约过期可重领；处理失败按递增退避重试，达到最大次数后标记失败。来源编辑、撤回及资料更新会在同一事务内推进家庭 `invalidation_epoch` 并写入失效记录，提交前校验家庭状态、epoch、来源当前版本与租约令牌，读取自动过滤失效来源。仅在可丢弃的本地测试库中验证回退。
+首次迁移应输出 `schema version: 20`。队列表含家庭、类型、幂等键、JSON 元数据、尝试次数和租约字段。原文创建和版本编辑与队列入队处于同一个数据库事务，任务 payload 不含原文。Worker 使用短租约领取可运行任务，异常退出后租约过期可重领；处理失败按递增退避重试，达到最大次数后标记失败。来源编辑、撤回及资料更新会在同一事务内推进家庭 `invalidation_epoch` 并写入失效记录，提交前校验家庭状态、epoch、来源当前版本与租约令牌，读取自动过滤失效来源。仅在可丢弃的本地测试库中验证回退。
 
 账号功能仅在 API 配置 `DATABASE_URL` 时开放。App 进程重启后需要重新登录。服务端会话 24 小时后到期，退出会立即撤销当前会话。局域网 HTTP 调试仅使用虚构账号，App 发布构建通过 HTTPS 访问认证接口。
 

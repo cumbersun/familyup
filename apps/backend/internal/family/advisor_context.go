@@ -81,7 +81,7 @@ func advisorContext(ctx context.Context, tx *sql.Tx, familyID string, current so
 		if err != nil {
 			return nil, err
 		}
-		if relatedAdvisorText(current.Text, record.Text) {
+		if sharesAdvisorTopic(current.Text, record.Text) {
 			candidates = append(candidates, advisorContextBlock{
 				Text:    "家长原文：" + record.Text,
 				Sources: []SourceRef{{SourceID: record.ID, Revision: record.Revision}},
@@ -123,11 +123,18 @@ func advisorContext(ctx context.Context, tx *sql.Tx, familyID string, current so
 	return result, nil
 }
 
-func relatedAdvisorText(question, record string) bool {
+func sharesAdvisorTopic(question, record string) bool {
 	for _, term := range []string{"穿衣", "睡觉", "睡眠", "催促", "陌生", "同伴", "分离", "阅读", "规则", "进食", "入园", "情绪"} {
 		if strings.Contains(question, term) && strings.Contains(record, term) {
 			return true
 		}
+	}
+	return false
+}
+
+func relatedAdvisorText(question, record string) bool {
+	if sharesAdvisorTopic(question, record) {
+		return true
 	}
 	text := []rune(question)
 	matches := make(map[string]bool)

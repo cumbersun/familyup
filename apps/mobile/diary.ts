@@ -1,5 +1,5 @@
 import { request } from './auth';
-import type { Conversation, Reply } from './advisor';
+import type { Conversation, Reply, ScienceCitation } from './advisor';
 
 export type DiaryEntry = {
   id: string;
@@ -58,6 +58,8 @@ export type DiaryAnalysis = {
   delivery: "withheld" | "available";
   invalidationEpoch: number;
   observation?: string;
+  scienceCitations?: ScienceCitation[];
+  knowledgeVersion?: string;
   notice?: string;
 };
 

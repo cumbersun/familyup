@@ -57,7 +57,7 @@ func validModelOutput(response llm.Response) bool {
 	if reply == "" || len(response.ToolCalls) != 0 {
 		return false
 	}
-	if response.FinishReason != "" && response.FinishReason != "stop" && response.FinishReason != "length" {
+	if response.FinishReason != "" && response.FinishReason != "stop" {
 		return false
 	}
 	return !checkOutputUnsafe(reply)
@@ -68,7 +68,7 @@ const (
 	advisorGeneralSystemPrompt = "你是儿童养育支持助手。当前未提供精准适龄范围，请仅基于当前问题用温和、简洁的中文给出低风险通用支持建议，不依赖具体年龄判断，不编造医学诊断或研究结论。"
 )
 
-func generateAdvisorReply(ctx context.Context, provider llm.Provider, source sourceRecord, eligible bool, history ...llm.Message) safetyResult {
+func generateAdvisorReply(ctx context.Context, provider llm.Provider, source sourceRecord, eligible bool, science scienceOutcome, history ...llm.Message) safetyResult {
 	result := safetyResult{State: "completed", Revision: source.Revision}
 	if risk := checkInputRisk(source.Text); risk != "" {
 		result.Code = risk
@@ -81,12 +81,18 @@ func generateAdvisorReply(ctx context.Context, provider llm.Provider, source sou
 		result.State, result.Code = "failed", "feature_coming_soon"
 		return result
 	}
+	if science.Degraded {
+		result.Code = science.Code
+		result.Reply = scienceFallback
+		result.KnowledgeVersion = science.KnowledgeVersion
+		return result
+	}
 	systemPrompt := advisorSystemPrompt
 	if !eligible {
 		systemPrompt = advisorGeneralSystemPrompt
 	}
 	response, err := provider.Generate(ctx, llm.Request{
-		SystemPrompt:  systemPrompt,
+		SystemPrompt:  systemPrompt + science.Grounding,
 		Messages:      append(history, llm.Message{Role: llm.RoleUser, Content: source.Text}),
 		PromptVersion: "advisor-v1",
 		MaxTokens:     512,
@@ -98,6 +104,8 @@ func generateAdvisorReply(ctx context.Context, provider llm.Provider, source sou
 		result.State, result.Code = "failed", "output_unverified"
 	default:
 		result.Reply = strings.TrimSpace(response.Content)
+		result.ScienceCitations = science.Citations
+		result.KnowledgeVersion = science.KnowledgeVersion
 	}
 	return result
 }
@@ -146,7 +154,7 @@ func SafetyRoutes(db *sql.DB, sessions *auth.Service, provider llm.Provider) []r
 			return
 		}
 
-		result := generateAdvisorReply(ctx, provider, record, true)
+		result := generateAdvisorReply(ctx, provider, record, true, scienceOutcome{})
 		if record.Entry == "diary" {
 			switch {
 			case result.State != "completed":

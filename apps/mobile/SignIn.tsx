@@ -18,8 +18,13 @@ export function SignIn({ onLogin, message, deletionReceipt }: { onLogin: (sessio
 
   async function submit() {
     if (pending.current) return;
-    if (!/^[a-z0-9][a-z0-9_.-]{2,31}$/i.test(username.trim()) || Array.from(password).length < 12) {
-      setFeedback('账号须为 3–32 位字母、数字、点、下划线或连字符，以字母或数字开头。密码至少 12 个字符。');
+    const characters = Array.from(password);
+    const bytes = characters.reduce((length, character) => {
+      const point = character.codePointAt(0) ?? 0;
+      return length + (point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4);
+    }, 0);
+    if (!/^[a-z0-9][a-z0-9_.-]{2,31}$/i.test(username.trim()) || characters.length < 12 || bytes > 512) {
+      setFeedback('账号须为 3–32 位字母、数字、点、下划线或连字符，以字母或数字开头。密码至少 12 个字符，最多 512 个 UTF-8 字节。');
       return;
     }
     const controller = new AbortController();
@@ -70,7 +75,7 @@ export function SignIn({ onLogin, message, deletionReceipt }: { onLogin: (sessio
                 onChangeText={setUsername} style={styles.input} />
               <Text>密码</Text>
               <TextInput accessibilityLabel="密码" secureTextEntry autoCapitalize="none" autoCorrect={false}
-                autoComplete={signup ? 'new-password' : 'current-password'} maxLength={512}
+                autoComplete={signup ? 'new-password' : 'current-password'}
                 editable={!busy} value={password} onChangeText={setPassword} style={styles.input} />
               {feedback ? <Text accessibilityLiveRegion="polite">{feedback}</Text> : null}
               <Button variant="primary" title={signup ? '创建账号' : '登录'} onPress={() => void submit()} disabled={busy} />

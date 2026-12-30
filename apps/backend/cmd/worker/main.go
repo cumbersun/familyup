@@ -15,6 +15,7 @@ import (
 	"github.com/cumbersun/familyup/apps/backend/internal/llm"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/joho/godotenv"
 )
 
 func openDatabase(databaseURL string) (*sql.DB, error) {
@@ -60,6 +61,9 @@ func process(ctx context.Context, queue family.Queue, workerID string, provider 
 }
 
 func main() {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("warning: failed to load .env: %v", err)
+	}
 	databaseURL := flag.String("database-url", os.Getenv("DATABASE_URL"), "PostgreSQL connection string")
 	lease := flag.Duration("lease", 30*time.Second, "job lease duration")
 	poll := flag.Duration("poll", 250*time.Millisecond, "idle poll interval")
@@ -109,6 +113,9 @@ func main() {
 				}
 			}
 		}
+	}
+	if *databaseURL == "" {
+		log.Println("Worker idle: DATABASE_URL is not configured")
 	}
 	<-ctx.Done()
 	log.Println("Worker stopped")

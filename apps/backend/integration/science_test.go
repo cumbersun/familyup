@@ -114,7 +114,8 @@ func TestAdvisorAndDiaryScienceRetrievalAndDegradation(t *testing.T) {
 	}{}
 	fixture.call(t, http.MethodPost, "/advisor/messages/"+msgNoMatch.ID+"/reply", fixture.token, nil, nil, http.StatusOK, &advisorReply)
 	if advisorReply.State != "completed" || advisorReply.Code != "science_no_match" ||
-		len(advisorReply.ScienceCitations) != 0 || advisorReply.Notice == "" {
+		len(advisorReply.ScienceCitations) != 0 || advisorReply.Notice == "" ||
+		!strings.HasPrefix(advisorReply.Reply, "可以先记录具体情境") {
 		t.Fatalf("expected degraded no-match advisor reply, got %+v", advisorReply)
 	}
 

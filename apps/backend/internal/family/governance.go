@@ -331,10 +331,16 @@ func listDeletions(w http.ResponseWriter, r *http.Request, db *sql.DB, userID st
 		return
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, target_kind, target_id, status, third_party_status, attempts, last_error, created_at, completed_at
-		FROM familyup.deletion_ledger
-		WHERE family_id = $1
-		ORDER BY created_at DESC LIMIT 50
+		SELECT ledger.id, ledger.target_kind, ledger.target_id,
+		       CASE WHEN ledger.status = 'pending' AND job.status = 'failed' THEN 'failed' ELSE ledger.status END,
+		       ledger.third_party_status, greatest(ledger.attempts, coalesce(job.attempts, 0)),
+		       CASE WHEN ledger.status = 'pending' THEN coalesce(nullif(job.last_error_code, ''), ledger.last_error) ELSE ledger.last_error END,
+		       ledger.created_at, ledger.completed_at
+		FROM familyup.deletion_ledger ledger
+		LEFT JOIN familyup.jobs job ON job.family_id = ledger.family_id
+		  AND job.type = 'cleanup_deletion' AND job.dedupe_key = 'cleanup:' || ledger.id::text
+		WHERE ledger.family_id = $1
+		ORDER BY ledger.created_at DESC LIMIT 50
 	`, familyID)
 	if err != nil {
 		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
@@ -379,12 +385,26 @@ func ProcessDeletionCleanup(ctx context.Context, db *sql.DB, claim Claim) error 
 	}
 	defer tx.Rollback()
 
+	var leasedJob string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id FROM familyup.jobs
+		WHERE id = $1 AND family_id = $2 AND lease_token = $3
+		  AND type = 'cleanup_deletion' AND status = 'running' AND lease_until > clock_timestamp()
+		FOR UPDATE
+	`, claim.ID, claim.FamilyID, claim.LeaseToken).Scan(&leasedJob)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStaleLease
+	}
+	if err != nil {
+		return err
+	}
+
 	var familyID, targetKind, targetID string
 	var userID sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT family_id, user_id::text, target_kind, target_id
-		FROM familyup.deletion_ledger WHERE id = $1 FOR UPDATE
-	`, payload.LedgerID).Scan(&familyID, &userID, &targetKind, &targetID)
+		FROM familyup.deletion_ledger WHERE id = $1 AND family_id = $2 FOR UPDATE
+	`, payload.LedgerID, claim.FamilyID).Scan(&familyID, &userID, &targetKind, &targetID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrStaleSource
 	}
@@ -396,9 +416,6 @@ func ProcessDeletionCleanup(ctx context.Context, db *sql.DB, claim Claim) error 
 	// must preserve any authorization and jobs created after that request.
 	if targetKind != "consent" {
 		if err := applyDeletionEntry(ctx, tx, familyID, userID.String, targetKind, targetID); err != nil {
-			_, _ = tx.ExecContext(ctx, `
-				UPDATE familyup.deletion_ledger SET attempts = attempts + 1, status = 'failed', last_error = $2 WHERE id = $1
-			`, payload.LedgerID, "cleanup_error")
 			return err
 		}
 	}
@@ -542,6 +559,7 @@ func ReplayDeletionLedger(ctx context.Context, db *sql.DB) (int, error) {
 }
 
 type LedgerSnapshotEntry struct {
+	ReceiptHash      []byte    `json:"receiptHash,omitempty"`
 	ID               string    `json:"id"`
 	FamilyID         string    `json:"familyId"`
 	UserID           string    `json:"userId,omitempty"`
@@ -557,7 +575,7 @@ type LedgerSnapshotEntry struct {
 // ExportDeletionLedger exports sanitized deletion_ledger rows (zero PII) for off-database archival prior to backup restore.
 func ExportDeletionLedger(ctx context.Context, db *sql.DB) ([]LedgerSnapshotEntry, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, family_id, coalesce(user_id::text, ''), target_kind, target_id, status, third_party_status, attempts, last_error, created_at
+		SELECT id, family_id, coalesce(user_id::text, ''), target_kind, target_id, status, third_party_status, attempts, last_error, created_at, receipt_hash
 		FROM familyup.deletion_ledger
 		ORDER BY created_at ASC
 	`)
@@ -569,7 +587,7 @@ func ExportDeletionLedger(ctx context.Context, db *sql.DB) ([]LedgerSnapshotEntr
 	for rows.Next() {
 		var e LedgerSnapshotEntry
 		if err := rows.Scan(&e.ID, &e.FamilyID, &e.UserID, &e.TargetKind, &e.TargetID,
-			&e.Status, &e.ThirdPartyStatus, &e.Attempts, &e.LastError, &e.CreatedAt); err != nil {
+			&e.Status, &e.ThirdPartyStatus, &e.Attempts, &e.LastError, &e.CreatedAt, &e.ReceiptHash); err != nil {
 			return nil, err
 		}
 		e.CreatedAt = e.CreatedAt.UTC()
@@ -588,10 +606,11 @@ func ImportAndReplayDeletionLedger(ctx context.Context, db *sql.DB, snapshot []L
 
 	for _, e := range snapshot {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO familyup.deletion_ledger (id, family_id, user_id, target_kind, target_id, status, third_party_status, attempts, last_error, created_at)
-			VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10)
-			ON CONFLICT (id) DO NOTHING
-		`, e.ID, e.FamilyID, e.UserID, e.TargetKind, e.TargetID, e.Status, e.ThirdPartyStatus, e.Attempts, e.LastError, e.CreatedAt); err != nil {
+			INSERT INTO familyup.deletion_ledger (id, family_id, user_id, target_kind, target_id, status, third_party_status, attempts, last_error, created_at, receipt_hash)
+			VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11)
+			ON CONFLICT (id) DO UPDATE SET receipt_hash = EXCLUDED.receipt_hash
+			WHERE deletion_ledger.receipt_hash IS NULL AND EXCLUDED.receipt_hash IS NOT NULL
+		`, e.ID, e.FamilyID, e.UserID, e.TargetKind, e.TargetID, e.Status, e.ThirdPartyStatus, e.Attempts, e.LastError, e.CreatedAt, e.ReceiptHash); err != nil {
 			return 0, err
 		}
 	}

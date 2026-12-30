@@ -101,6 +101,8 @@ func TestAdvisorUsesOnlyRelevantEffectiveWholeContext(t *testing.T) {
 	const relevant = "孩子今天在家自己尝试穿衣。"
 	relevantID := save(owner, "context-relevant", relevant)
 	save(owner, "context-unrelated", "昨天在小区遇到一只猫。")
+	// Shared phrases without a shared topic should not disclose the raw diary.
+	save(owner, "context-lexical-overlap", "孩子在家看猫，我应该如何回应邻居？")
 	save(other, "context-other", "其他家庭的儿童在家自己尝试穿衣。")
 	tooLong := "穿衣" + strings.Repeat("长", 2400)
 	save(owner, "context-long", tooLong)

@@ -168,12 +168,12 @@ func findDuplicate(ctx context.Context, tx *sql.Tx, familyID, sourceID string, e
 		  AND e.created_at >= now() - interval '30 days'
 		  AND (e.occurred_to IS NULL OR $6 = '' OR e.occurred_to >= nullif($6, '')::date)
 		  AND (e.occurred_from IS NULL OR $7 = '' OR e.occurred_from <= nullif($7, '')::date)
-		  AND (e.description = $5 OR ($6 <> '' AND e.occurred_from IS NOT NULL AND e.domains = string_to_array($9, ',')))
+		  AND e.description = $5
 		  AND NOT EXISTS (
 			SELECT FROM familyup.event_sources s WHERE s.family_id = e.family_id AND s.event_id = e.id AND s.source_id = $2
 		  )
 		ORDER BY confirmed DESC, (e.description = $5) DESC, e.created_at ASC, e.id LIMIT 1
-	`, familyID, sourceID, event.subject, event.kind, event.quote, from, to, firstOccurrence, event.domains).Scan(&id, &confirmed)
+	`, familyID, sourceID, event.subject, event.kind, event.quote, from, to, firstOccurrence).Scan(&id, &confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

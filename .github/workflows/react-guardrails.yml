@@ -20,3 +20,12 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix apps/mobile
       - run: npm run verify
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/backend/go.mod
+          cache-dependency-path: apps/backend/go.sum
+      - run: bash tooling/check-backend.sh

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cumbersun/familyup/apps/backend/internal/auth"
@@ -403,6 +404,22 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 			return
 		}
 
+		finished := false
+		defer func() {
+			if finished {
+				return
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			_, _ = db.ExecContext(cleanup, `
+				UPDATE familyup.advisor_attempts
+				SET result = '{"state":"failed","code":"generation_unavailable"}'::jsonb
+				WHERE family_id = $1 AND source_id = $2 AND attempt = $3 AND result IS NULL
+			`, familyID, id, attempt)
+		}()
+
+		generation, cancelGeneration := context.WithTimeout(ctx, 45*time.Second)
+		defer cancelGeneration()
 		modelMessages, contextRefs := advisorModelInput(contextBlocks, history)
 		refs := append(contextRefs, SourceRef{SourceID: id, Revision: record.Revision})
 		check := CommitCheck{FamilyID: familyID, ExpectedEpoch: &epoch, Sources: refs}
@@ -416,22 +433,20 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 			}
 			return
 		}
-		result := generateAdvisorReply(ctx, provider, record, eligible, modelMessages...)
+		var science scienceOutcome
+		if provider != nil && checkInputRisk(record.Text) == "" && needsScienceSearch(record.Text) {
+			if age, precise := profile.Profile.exactGuidanceAge(); precise {
+				science = retrieveScience(generation, library, age, record.Text, provider)
+			} else {
+				science = scienceOutcome{Degraded: true, Code: "age_scope"}
+			}
+		}
+		result := generateAdvisorReply(generation, provider, record, eligible, science, modelMessages...)
 		if result.Reply != "" {
 			for _, block := range contextBlocks {
 				for _, source := range block.Sources {
 					result.ContextSources = append(result.ContextSources, cognitionSource{ID: source.SourceID, Revision: source.Revision})
 				}
-			}
-		}
-		if age, precise := profile.Profile.exactGuidanceAge(); precise && result.State == "completed" && result.Code == "" && needsScienceSearch(record.Text) {
-			outcome := retrieveScience(ctx, library, age, record.Text, provider)
-			result.KnowledgeVersion = outcome.KnowledgeVersion
-			if outcome.Verified {
-				result.ScienceCitations = outcome.Citations
-			} else if outcome.Degraded {
-				result.Code = outcome.Code
-				result.ScienceCitations = nil
 			}
 		}
 		if !eligible && result.State == "completed" && result.Code == "" {
@@ -462,6 +477,7 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 		case err != nil:
 			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
 		default:
+			finished = true
 			httpx.WriteJsonCtx(ctx, w, http.StatusOK, result)
 		}
 	}

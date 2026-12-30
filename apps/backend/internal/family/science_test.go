@@ -3,6 +3,7 @@ package family
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -52,8 +53,15 @@ func TestRetrieveScienceVerifiedAndDegradations(t *testing.T) {
 		t.Fatalf("expected ordinary text to skip science search, got %+v", plain)
 	}
 
+	if implicit := retrieveScience(ctx, nil, 4, "四岁还不会双脚跳，我该担心吗？", nil); !implicit.Required || !implicit.Degraded {
+		t.Fatalf("expected implicit milestone concern to require evidence, got %+v", implicit)
+	}
+
 	// 2. Must-search age-applicable match succeeds with verified citation.
 	ok := retrieveScience(ctx, lib, 4, "游戏对发展有什么作用？有科学依据吗？", nil)
+	if !strings.Contains(ok.Grounding, "3-5岁儿童在自主游戏中练习探索和表达") {
+		t.Fatalf("expected approved source text in generation grounding, got %q", ok.Grounding)
+	}
 	if !ok.Required || !ok.Verified || ok.Degraded || len(ok.Citations) != 1 ||
 		ok.Citations[0].ID != "fictional-play-3-5" || ok.Citations[0].Version != "1.2.0" || ok.KnowledgeVersion != "1.0.0" {
 		t.Fatalf("expected verified science citation, got %+v", ok)

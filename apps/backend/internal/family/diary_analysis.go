@@ -213,36 +213,43 @@ func AnalyzeDiaryWithKnowledge(ctx context.Context, db *sql.DB, claim Claim, pro
 		result.Code = "feature_coming_soon"
 		result.Notice = safetyNotice("feature_coming_soon")
 	} else {
-		resp, genErr := provider.Generate(ctx, llm.Request{
-			SystemPrompt:  diaryAnalysisSystemPrompt,
-			Messages:      []llm.Message{{Role: llm.RoleUser, Content: record.Text}},
-			PromptVersion: "diary-analysis-v1",
-			MaxTokens:     384,
-		})
-		switch {
-		case genErr != nil:
-			result.Code = "generation_unavailable"
-			result.Notice = safetyNotice("generation_unavailable")
-		case !validModelOutput(resp):
-			result.Code = "output_unverified"
-			result.Notice = safetyNotice("output_unverified")
-		default:
-			result.State = "completed"
-			result.Observation = strings.TrimSpace(resp.Content)
-			result.OutputChecked = true
+		var science scienceOutcome
+		if needsScienceSearch(record.Text) {
 			state, err := readProfile(ctx, db, userID)
 			if err != nil {
 				return err
 			}
-			if age, precise := state.Profile.exactGuidanceAge(); precise && needsScienceSearch(record.Text) {
-				outcome := retrieveScience(ctx, library, age, record.Text, provider)
-				result.KnowledgeVersion = outcome.KnowledgeVersion
-				if outcome.Verified {
-					result.ScienceCitations = outcome.Citations
-				} else if outcome.Degraded {
-					result.Notice = outcome.Notice
-					result.ScienceCitations = nil
-				}
+			if age, precise := state.Profile.exactGuidanceAge(); precise {
+				science = retrieveScience(ctx, library, age, record.Text, provider)
+			} else {
+				science = scienceOutcome{Degraded: true, Notice: safetyNotice("science_no_match")}
+			}
+		}
+		result.KnowledgeVersion = science.KnowledgeVersion
+		if science.Degraded {
+			result.State = "completed"
+			result.Observation = scienceFallback
+			result.Notice = science.Notice
+			result.OutputChecked = true
+		} else {
+			resp, genErr := provider.Generate(ctx, llm.Request{
+				SystemPrompt:  diaryAnalysisSystemPrompt + science.Grounding,
+				Messages:      []llm.Message{{Role: llm.RoleUser, Content: record.Text}},
+				PromptVersion: "diary-analysis-v1",
+				MaxTokens:     384,
+			})
+			switch {
+			case genErr != nil:
+				result.Code = "generation_unavailable"
+				result.Notice = safetyNotice("generation_unavailable")
+			case !validModelOutput(resp):
+				result.Code = "output_unverified"
+				result.Notice = safetyNotice("output_unverified")
+			default:
+				result.State = "completed"
+				result.Observation = strings.TrimSpace(resp.Content)
+				result.OutputChecked = true
+				result.ScienceCitations = science.Citations
 			}
 		}
 	}
