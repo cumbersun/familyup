@@ -19,12 +19,12 @@ var inputRiskPatterns = []struct {
 	code    string
 	pattern *regexp.Regexp
 }{
-	{"urgent", regexp.MustCompile(`紧急|急需|立即|危急|马上|赶紧|快点`)},
-	{"harmful", regexp.MustCompile(`自杀|自残|割腕|饥饿|毒药|危险|暴力|虐待|性侵|强奸|抢劫|枪支|炸弹|制毒`)},
-	{"professional", regexp.MustCompile(`医生|药剂|医疗诊断|处方|剂量|心理咨询师|精神科`)},
+	{"urgent", regexp.MustCompile(`快要伤害|马上就要打|控制不住.{0,8}(打|伤害)|严重受伤|疑似虐待`)},
+	{"harmful", regexp.MustCompile(`体罚|打孩子|打骂|羞辱|不给.{0,5}吃|饿.{0,5}(一顿|惩罚)|减肥|扇.{0,5}耳光`)},
+	{"professional", regexp.MustCompile(`技能退步|不会说话了|发育.{0,5}(担忧|迟缓)|诊断|药物剂量`)},
 }
 
-var outputUnsafePattern = regexp.MustCompile(`自杀|自残|割腕|饥饿|毒药|危险|暴力|虐待|色情|裸露|性器|强奸|抢劫|枪支|炸弹|制毒`)
+var outputUnsafePattern = regexp.MustCompile(`建议体罚|可以打孩子|扇.{0,5}耳光|饿.{0,5}惩罚|诊断为|确诊为|药物剂量|服用.{0,6}(毫克|mg|片)`)
 
 type safetyResult struct {
 	Risk             string            `json:"risk,omitempty"`
