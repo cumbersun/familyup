@@ -1,9 +1,11 @@
 package family
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 )
 
@@ -105,4 +107,47 @@ func saveCognitionCorrection(w http.ResponseWriter, r *http.Request, tx *sql.Tx,
 		_, err = (Queue{}).Enqueue(ctx, tx, familyID, "organize_cognition", "correction:"+result.ID, json.RawMessage(`{}`))
 	}
 	writeAdvisor(w, r, tx, result, err)
+}
+
+func saveSupplementalObservation(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
+	var input struct {
+		sourceBody
+		BlockID string `json:"blockId"`
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if !sourceKey.MatchString(key) || !decodeSource(r, &input) || !sourceID.MatchString(input.BlockID) || !input.valid() {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ctx := r.Context()
+	sourceKey := fmt.Sprintf("observation:%x", sha256.Sum256([]byte(input.BlockID+":"+key)))
+	record, err := readSource(tx.QueryRowContext(ctx, sourceFields+" AND s.request_key = $2 AND r.revision = 1", familyID, sourceKey))
+	switch {
+	case err == nil:
+		if record.Entry != "diary" || record.sourceBody != input.sourceBody {
+			profileError(w, r, http.StatusConflict, "key_conflict")
+			return
+		}
+		writeSource(w, r, tx, http.StatusOK, record, nil)
+		return
+	case !errors.Is(err, sql.ErrNoRows):
+		writeSource(w, r, tx, http.StatusOK, record, err)
+		return
+	}
+
+	var target string
+	err = tx.QueryRowContext(ctx, `
+		SELECT e.id FROM familyup.families f
+		JOIN familyup.cognition_versions v ON v.family_id = f.id AND v.version = f.current_cognition_version
+		JOIN familyup.effective_growth_events e ON e.family_id = f.id AND e.id = $2
+		WHERE f.id = $1 AND v.manifest @> jsonb_build_array(jsonb_build_object('id', $2::uuid))
+	`, familyID, input.BlockID).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		profileError(w, r, http.StatusNotFound, "block_not_found")
+		return
+	}
+	if err == nil {
+		record, err = persistSource(ctx, tx, familyID, userID, sourceKey, sourceCreate{Entry: "diary", sourceBody: input.sourceBody})
+	}
+	writeSource(w, r, tx, http.StatusCreated, record, err)
 }

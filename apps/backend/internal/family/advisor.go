@@ -46,6 +46,7 @@ func AdvisorRoutesWithKnowledge(db *sql.DB, sessions *auth.Service, provider llm
 		{Method: http.MethodGet, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, listAdvisorMessages)},
 		{Method: http.MethodPost, Path: "/advisor/conversations/:id/messages", Handler: withSourceFamily(db, sessions, saveAdvisorMessage)},
 		{Method: http.MethodPost, Path: "/advisor/messages/:id/reply", Handler: withSourceFamily(db, sessions, replyToAdvisorMessage(db, provider, library))},
+		{Method: http.MethodPost, Path: "/advisor/messages/:id/reply/cancel", Handler: withSourceFamily(db, sessions, cancelAdvisorReply)},
 	}
 }
 
@@ -141,7 +142,12 @@ func listAdvisorMessages(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fam
 	}
 	rows, err := tx.QueryContext(r.Context(), `
 		SELECT s.id, m.position::text, r.body, coalesce(m.feedback_for::text, ''),
-			CASE WHEN a.attempt IS NULL THEN '{"state":"pending"}'::jsonb
+			CASE WHEN a.attempt IS NULL AND EXISTS (
+			         SELECT FROM familyup.advisor_attempts previous
+			         WHERE previous.family_id = m.family_id AND previous.source_id = m.source_id
+			           AND previous.result->>'state' = 'completed'
+			     ) THEN '{"state":"invalidated"}'::jsonb
+			     WHEN a.attempt IS NULL THEN '{"state":"pending"}'::jsonb
 			     WHEN a.result IS NOT NULL THEN a.result
 			     WHEN a.expires_at <= now() THEN '{"state":"failed","code":"generation_unavailable"}'::jsonb
 			     ELSE '{"state":"generating"}'::jsonb END
@@ -247,31 +253,93 @@ func saveAdvisorMessage(w http.ResponseWriter, r *http.Request, tx *sql.Tx, fami
 	writeAdvisor(w, r, tx, item, err)
 }
 
+func advisorReplySource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID string) (sourceRecord, bool) {
+	id := pathvar.Vars(r)["id"]
+	if !sourceID.MatchString(id) {
+		profileError(w, r, http.StatusNotFound, "message_not_found")
+		return sourceRecord{}, false
+	}
+	record, err := readSource(tx.QueryRowContext(r.Context(), sourceFields+effectiveSourceFilter+`
+		AND s.id = $2 AND r.revision = s.current_revision AND EXISTS (
+			SELECT FROM familyup.advisor_messages m WHERE m.family_id = s.family_id AND m.source_id = s.id
+		)
+	`, familyID, id))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		profileError(w, r, http.StatusNotFound, "message_not_found")
+	case err != nil:
+		profileError(w, r, http.StatusServiceUnavailable, "unavailable")
+	default:
+		return record, true
+	}
+	return sourceRecord{}, false
+}
+
+func cancelAdvisorReply(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ string) {
+	key := r.Header.Get("Idempotency-Key")
+	if !sourceKey.MatchString(key) {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	record, ok := advisorReplySource(w, r, tx, familyID)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var result []byte
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO familyup.advisor_attempts (family_id, source_id, request_key, revision, epoch, result)
+		SELECT f.id, $2, $3, $4, f.invalidation_epoch, '{"state":"cancelled"}'::jsonb
+		FROM familyup.families f
+		WHERE f.id = $1 AND (
+			EXISTS (SELECT FROM familyup.advisor_attempts own WHERE own.family_id = $1
+			        AND own.source_id = $2 AND own.request_key = $3)
+			OR NOT EXISTS (SELECT FROM familyup.advisor_attempts other WHERE other.family_id = $1
+			               AND other.source_id = $2 AND other.revision = $4 AND other.epoch = f.invalidation_epoch
+			               AND (other.result->>'state' = 'completed' OR (other.result IS NULL AND other.expires_at > now())))
+		)
+		ON CONFLICT (family_id, source_id, request_key) WHERE request_key IS NOT NULL
+		DO UPDATE SET result = coalesce(advisor_attempts.result, EXCLUDED.result)
+		RETURNING CASE WHEN result->>'state' = 'cancelled' THEN result ELSE '{"state":"unchanged"}'::jsonb END
+	`, familyID, record.ID, key, record.Revision).Scan(&result)
+	if errors.Is(err, sql.ErrNoRows) {
+		result, err = []byte(`{"state":"unchanged"}`), nil
+	}
+	writeAdvisor(w, r, tx, json.RawMessage(result), err)
+}
+
 func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge.Library) sourceAction {
 	return func(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
-		id := pathvar.Vars(r)["id"]
-		if !sourceID.MatchString(id) {
-			profileError(w, r, http.StatusNotFound, "message_not_found")
+		key := r.Header.Get("Idempotency-Key")
+		if key != "" && !sourceKey.MatchString(key) {
+			profileError(w, r, http.StatusBadRequest, "invalid_input")
 			return
 		}
-		ctx := r.Context()
-		record, err := readSource(tx.QueryRowContext(ctx, sourceFields+effectiveSourceFilter+`
-			AND s.id = $2 AND r.revision = s.current_revision AND EXISTS (
-				SELECT FROM familyup.advisor_messages m WHERE m.family_id = s.family_id AND m.source_id = s.id
-			)
-		`, familyID, id))
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			profileError(w, r, http.StatusNotFound, "message_not_found")
+		record, ok := advisorReplySource(w, r, tx, familyID)
+		if !ok {
 			return
-		case err != nil:
-			profileError(w, r, http.StatusServiceUnavailable, "unavailable")
-			return
+		}
+		ctx, id := r.Context(), record.ID
+		if key != "" {
+			var result []byte
+			err := tx.QueryRowContext(ctx, `
+				SELECT CASE
+				    WHEN a.epoch <> f.invalidation_epoch OR a.revision <> $4 THEN '{"state":"invalidated"}'::jsonb
+				    WHEN a.result IS NOT NULL THEN a.result
+				    WHEN a.expires_at <= now() THEN '{"state":"failed","code":"generation_unavailable"}'::jsonb
+				    ELSE '{"state":"generating"}'::jsonb END
+				FROM familyup.advisor_attempts a JOIN familyup.families f ON f.id = a.family_id
+				WHERE a.family_id = $1 AND a.source_id = $2 AND a.request_key = $3
+			`, familyID, id, key, record.Revision).Scan(&result)
+			if !errors.Is(err, sql.ErrNoRows) {
+				writeAdvisor(w, r, tx, json.RawMessage(result), err)
+				return
+			}
 		}
 		var epoch, attempt int64
 		var generating bool
 		var existing []byte
-		err = tx.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT f.invalidation_epoch, coalesce(a.attempt, 0),
 			       coalesce(a.result IS NULL AND a.expires_at > now(), false), a.result
 			FROM familyup.families f
@@ -308,9 +376,9 @@ func replyToAdvisorMessage(db *sql.DB, provider llm.Provider, library *knowledge
 		}
 		if err == nil {
 			err = tx.QueryRowContext(ctx, `
-				INSERT INTO familyup.advisor_attempts (family_id, source_id, revision, epoch)
-				VALUES ($1, $2, $3, $4) RETURNING attempt
-			`, familyID, id, record.Revision, epoch).Scan(&attempt)
+				INSERT INTO familyup.advisor_attempts (family_id, source_id, revision, epoch, request_key)
+				VALUES ($1, $2, $3, $4, nullif($5, '')) RETURNING attempt
+			`, familyID, id, record.Revision, epoch, key).Scan(&attempt)
 		}
 		if err != nil || tx.Commit() != nil {
 			profileError(w, r, http.StatusServiceUnavailable, "unavailable")

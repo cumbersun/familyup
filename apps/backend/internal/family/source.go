@@ -60,6 +60,7 @@ func sourceRoutes(db *sql.DB, sessions *auth.Service) []rest.Route {
 		{Method: http.MethodPost, Path: "/diary/:id/conversation", Handler: withSourceFamily(db, sessions, openDiaryConversation)},
 		{Method: http.MethodGet, Path: "/family/cognition", Handler: withSourceFamily(db, sessions, readCognition)},
 		{Method: http.MethodPost, Path: "/family/cognition/corrections", Handler: withSourceFamily(db, sessions, saveCognitionCorrection)},
+		{Method: http.MethodPost, Path: "/family/cognition/observations", Handler: withSourceFamily(db, sessions, saveSupplementalObservation)},
 		{Method: http.MethodGet, Path: "/sources", Handler: withSourceFamily(db, sessions, listSources)},
 		{Method: http.MethodPost, Path: "/sources", Handler: withSourceFamily(db, sessions, createSource)},
 		{Method: http.MethodGet, Path: "/sources/:id", Handler: withSourceFamily(db, sessions, getSource)},

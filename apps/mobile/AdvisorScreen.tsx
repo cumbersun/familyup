@@ -2,9 +2,10 @@ import { Button, Text, TextInput, Landscape, palette, titleFont } from './appear
 import { useEffect, useRef, useState } from 'react';
 import { Alert, BackHandler, FlatList, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
 import {
-  createConversation, listConversations, listMessages, requestReply, saveMessage,
+  cancelReply, createConversation, listConversations, listMessages, requestReply, saveMessage,
   type Conversation, type Message,
 } from './advisor';
+import { AuthError } from './auth';
 import { readCognitionSource } from './cognition';
 import { deleteConversation } from './governance';
 
@@ -31,11 +32,16 @@ export function AdvisorScreen({
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
+  const cancelling = useRef<AbortController | null>(null);
+  const [generation, setGeneration] = useState<{ id: string; key: string }>();
   const createKey = useRef<string | undefined>(undefined);
   const draftRequest = useRef<{ text: string; key: string; feedbackFor?: string } | null>(null);
   const activeId = active?.id;
 
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => () => {
+    pending.current?.abort();
+    cancelling.current?.abort();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -124,7 +130,7 @@ export function AdvisorScreen({
       if (!controller.signal.aborted || controller.signal.reason === 'timeout') setError(failure);
     } finally {
       clearTimeout(timeout);
-      if (!controller.signal.aborted || controller.signal.reason === 'timeout') setBusy(false);
+      if (!controller.signal.aborted || controller.signal.reason === 'timeout' || controller.signal.reason === 'cancelled') setBusy(false);
       pending.current = null;
     }
   }
@@ -140,17 +146,50 @@ export function AdvisorScreen({
   }
 
   async function generate(item: Message, signal: AbortSignal) {
+    const key = requestKey();
+    setGeneration({ id: item.id, key });
+    setMessages(previous => previous.map(message => message.id === item.id
+      ? { ...message, result: { state: 'generating' } } : message));
     try {
-      const result = await requestReply(token, signal, item.id);
+      const result = await requestReply(token, signal, item.id, key);
       if (!signal.aborted) {
         setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result } : message));
       }
     } catch (error) {
       if (!signal.aborted || signal.reason === 'timeout') {
+        const state = error instanceof AuthError && [404, 409].includes(error.status) ? 'invalidated' : 'failed';
         setMessages(previous => previous.map(message => message.id === item.id
-          ? { ...message, result: { state: 'failed' } } : message));
+          ? { ...message, result: { state } } : message));
       }
       throw error;
+    } finally {
+      if (!signal.aborted || ['timeout', 'cancelled'].includes(signal.reason)) setGeneration(undefined);
+    }
+  }
+
+  async function stopReply(item: Message) {
+    if (!generation || generation.id !== item.id || cancelling.current) return;
+    const controller = new AbortController();
+    cancelling.current = controller;
+    const original = pending.current;
+    const timeout = setTimeout(() => controller.abort('timeout'), 8000);
+    try {
+      const cancelled = await cancelReply(token, controller.signal, item.id, generation.key);
+      if (controller.signal.aborted) return;
+      if (cancelled) {
+        original?.abort('cancelled');
+        setMessages(previous => previous.map(message => message.id === item.id
+          ? { ...message, result: { state: 'cancelled' } } : message));
+      } else {
+        setError('回复状态已变化，请刷新消息。');
+      }
+    } catch {
+      if (!controller.signal.aborted || controller.signal.reason === 'timeout') {
+        setError('未能确认取消，请刷新消息。');
+      }
+    } finally {
+      clearTimeout(timeout);
+      cancelling.current = null;
     }
   }
 
@@ -260,9 +299,19 @@ export function AdvisorScreen({
                 <Text selectable>顾问建议 · {item.result.reply}</Text>
                 {item.result.contextSources?.map((ref, index) => (
                   <Button key={ref.id} title={'查看本轮依据 ' + (index + 1)} disabled={busy} onPress={() => void run(async signal => {
-                    const source = await readCognitionSource(token, signal, ref.id);
+                    let source;
+                    try {
+                      source = await readCognitionSource(token, signal, ref.id);
+                    } catch (error) {
+                      if (signal.aborted || !(error instanceof AuthError) || ![403, 404, 409].includes(error.status)) throw error;
+                      setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result: { state: 'invalidated' } } : message));
+                      setShownSource(undefined);
+                      return;
+                    }
                     if (signal.aborted) return;
                     if (source.revision !== ref.revision) {
+                      setMessages(previous => previous.map(message => message.id === item.id ? { ...message, result: { state: 'invalidated' } } : message));
+                      setShownSource(undefined);
                       setError('该来源已修改，请刷新会话。');
                     } else {
                       setShownSource({ messageId: item.id, text: source.text, revision: source.revision });
@@ -280,9 +329,13 @@ export function AdvisorScreen({
             ) : null}
             {item.result.notice ? <Text>{item.result.notice}</Text> : null}
             {item.result.state === 'generating' && <Text accessibilityLiveRegion="polite">回复生成中…</Text>}
+            {item.result.state === 'generating' && generation?.id === item.id &&
+              <Button title="取消回复" onPress={() => void stopReply(item)} />}
             {item.result.state === 'generating' && !busy && <Button title="刷新消息" onPress={refresh} />}
-            {item.result.state === 'pending' || item.result.state === 'failed' ? (
-              <Button title={item.result.state === 'failed' ? '重试回复' : '生成回复'}
+            {item.result.state === 'cancelled' && <Text>回复已取消，原文已保留。</Text>}
+            {item.result.state === 'invalidated' && <Text>此前的回复已失效。可基于当前有效来源重新生成。</Text>}
+            {['pending', 'failed', 'cancelled', 'invalidated'].includes(item.result.state) ? (
+              <Button title={item.result.state === 'pending' ? '生成回复' : item.result.state === 'invalidated' ? '重新生成' : '重试回复'}
                 disabled={busy || loading} onPress={() => void run(signal => generate(item, signal), '原文已保存，暂时无法生成回复。')} />
             ) : null}
           </View>

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BackHandler, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { AuthError } from './auth';
 import {
-  correctCognition, readCognition, readCognitionSource,
+  addCognitionObservation, correctCognition, readCognition, readCognitionSource,
   type Cognition, type CognitionBlock, type CognitionSource, type CorrectionKind,
 } from './cognition';
 
@@ -24,10 +24,11 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [source, setSource] = useState<{ text: string; revision: number } | null>(null);
-  const [correction, setCorrection] = useState<{ block: CognitionBlock; kind: CorrectionKind } | null>(null);
+  const [correction, setCorrection] = useState<{ block: CognitionBlock; kind: CorrectionKind | 'observation' } | null>(null);
   const [draft, setDraft] = useState('');
+  const [date, setDate] = useState('');
   const action = useRef<AbortController | null>(null);
-  const lastDraft = useRef<{ text: string; key: string } | null>(null);
+  const lastDraft = useRef<{ text: string; date: string; key: string } | null>(null);
 
   useEffect(() => () => action.current?.abort(), []);
 
@@ -112,9 +113,10 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
     }, '来源读取失败，请重试。');
   }
 
-  function startCorrection(block: CognitionBlock, kind: CorrectionKind) {
+  function startCorrection(block: CognitionBlock, kind: CorrectionKind | 'observation') {
     lastDraft.current = null;
     setDraft('');
+    setDate('');
     setError('');
     setNotice('');
     setCorrection({ block, kind });
@@ -123,16 +125,24 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
   function submit() {
     if (!correction || !draft.trim()) return;
     const { block, kind } = correction;
+    if (kind === 'observation' && date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setError('请按 YYYY-MM-DD 填写日期，或留空。');
+      return;
+    }
     void run(async signal => {
-      if (lastDraft.current?.text !== draft) {
-        lastDraft.current = { text: draft, key: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
+      if (lastDraft.current?.text !== draft || lastDraft.current.date !== date) {
+        lastDraft.current = { text: draft, date, key: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
       }
-      await correctCognition(token, signal, block.id, kind, draft, lastDraft.current.key);
+      if (kind === 'observation') {
+        await addCognitionObservation(token, signal, block.id, draft, lastDraft.current.key, date);
+      } else {
+        await correctCognition(token, signal, block.id, kind, draft, lastDraft.current.key);
+      }
       if (signal.aborted) return;
       setCorrection(null);
-      setNotice('更正已生效。');
+      setNotice(kind === 'observation' ? '新观察已保存，可在日记中查看。' : '更正已生效。');
       refresh();
-    }, '更正未确认，输入已保留，请重试。');
+    }, '保存未确认，输入已保留，请重试。');
   }
 
   if (correction) {
@@ -144,13 +154,15 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
             setError('');
           }} />
           <Text accessibilityRole="header" style={styles.title}>
-            {correction.kind === 'fact' ? '更正事实' : '补充解释'}
+            {correction.kind === 'observation' ? '补充观察' : correction.kind === 'fact' ? '更正事实' : '补充解释'}
           </Text>
           <Text>{correction.block.text}</Text>
-          <TextInput accessibilityLabel="更正内容" multiline maxLength={16000}
+          <TextInput accessibilityLabel={correction.kind === 'observation' ? '观察原文' : '更正内容'} multiline maxLength={16000}
             value={draft} onChangeText={setDraft} editable={!busy} style={styles.input} />
+          {correction.kind === 'observation' && <TextInput accessibilityLabel="观察发生日期"
+            placeholder="发生日期（选填，YYYY-MM-DD）" maxLength={10} value={date} onChangeText={setDate} editable={!busy} />}
           {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
-          <Button variant="primary" title="保存更正" disabled={busy || !draft.trim()} onPress={submit} />
+          <Button variant="primary" title={correction.kind === 'observation' ? '保存观察' : '保存更正'} disabled={busy || !draft.trim()} onPress={submit} />
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -194,6 +206,7 @@ export function CognitionScreen({ token, onExit }: { token: string; onExit: () =
             ))}
             {!item.kind.startsWith('correction_') && (
               <>
+                <Button title="补充观察" disabled={busy} onPress={() => startCorrection(item, 'observation')} />
                 <Button title="补充解释" disabled={busy} onPress={() => startCorrection(item, 'interpretation')} />
                 <Button title="更正事实" disabled={busy} onPress={() => startCorrection(item, 'fact')} />
               </>

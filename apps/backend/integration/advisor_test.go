@@ -183,3 +183,73 @@ func TestAdvisorSuggestionAndPracticeFeedback(t *testing.T) {
 		t.Fatal("history did not distinguish parent feedback from the prototype suggestion")
 	}
 }
+
+func TestAdvisorCancellationAndInvalidatedHistory(t *testing.T) {
+	db := openTestDB(t)
+	var duringGeneration func()
+	mock := llm.NewMock(llm.MockOptions{Reply: "模拟回复：可以先记录发生的情境和孩子的反应，下次再一起回顾。"})
+	provider := llm.NewMock(llm.MockOptions{Handler: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		if duringGeneration != nil {
+			duringGeneration()
+		}
+		return mock.Generate(ctx, req)
+	}})
+	owner := newQueueFixture(t, db, provider)
+	other := newQueueFixture(t, db, provider)
+	var conversation, message struct{ ID string }
+	owner.call(t, http.MethodPost, "/advisor/conversations", owner.token, map[string]string{"Idempotency-Key": "cancel-chat"},
+		nil, http.StatusOK, &conversation)
+	messages := "/advisor/conversations/" + conversation.ID + "/messages"
+	const original = "孩子今天在搭积木。"
+	owner.call(t, http.MethodPost, messages, owner.token, map[string]string{"Idempotency-Key": "cancel-message"},
+		map[string]string{"text": original}, http.StatusOK, &message)
+	reply := "/advisor/messages/" + message.ID + "/reply"
+	early := map[string]string{"Idempotency-Key": "cancel-before-generate"}
+	current := map[string]string{"Idempotency-Key": "cancel-while-generating"}
+	var state struct{ State, Reply string }
+	other.call(t, http.MethodPost, reply+"/cancel", other.token, early, nil, http.StatusNotFound, nil)
+	owner.call(t, http.MethodPost, reply+"/cancel", owner.token, early, nil, http.StatusOK, &state)
+	if state.State != "cancelled" {
+		t.Fatalf("early cancellation did not persist: %+v", state)
+	}
+	owner.call(t, http.MethodPost, reply, owner.token, early, nil, http.StatusOK, &state)
+	if state.State != "cancelled" || state.Reply != "" {
+		t.Fatalf("cancelled request restarted: %+v", state)
+	}
+
+	duringGeneration = func() {
+		owner.call(t, http.MethodPost, reply+"/cancel", owner.token, current, nil, http.StatusOK, &state)
+		if state.State != "cancelled" {
+			t.Fatalf("in-flight cancellation failed: %+v", state)
+		}
+	}
+	owner.call(t, http.MethodPost, reply, owner.token, current, nil, http.StatusConflict, nil)
+	duringGeneration = nil
+	type listed struct {
+		ID, Text string
+		Result   struct{ State, Reply string }
+	}
+	var items []listed
+	owner.call(t, http.MethodGet, messages, owner.token, nil, nil, http.StatusOK, &items)
+	if len(items) != 1 || items[0].Text != original || items[0].Result.State != "cancelled" || items[0].Result.Reply != "" {
+		t.Fatalf("cancelled history did not preserve the original: %+v", items)
+	}
+	next := map[string]string{"Idempotency-Key": "fresh-reply"}
+	owner.call(t, http.MethodPost, reply, owner.token, next, nil, http.StatusOK, &state)
+	if state.State != "completed" || state.Reply == "" {
+		t.Fatalf("fresh attempt did not finish: %+v", state)
+	}
+	owner.call(t, http.MethodPatch, "/sources/"+message.ID, owner.token, nil,
+		map[string]any{"text": "孩子后来整理了积木。", "expectedRevision": 1}, http.StatusOK, nil)
+	items = nil
+	owner.call(t, http.MethodGet, messages, owner.token, nil, nil, http.StatusOK, &items)
+	if len(items) != 1 || items[0].Text != "孩子后来整理了积木。" ||
+		items[0].Result.State != "invalidated" || items[0].Result.Reply != "" {
+		t.Fatalf("historical reply exposed old content or lost the current original: %+v", items)
+	}
+	state.Reply = ""
+	owner.call(t, http.MethodPost, reply, owner.token, next, nil, http.StatusOK, &state)
+	if state.State != "invalidated" || state.Reply != "" {
+		t.Fatalf("old request key replayed previous reply: %+v", state)
+	}
+}

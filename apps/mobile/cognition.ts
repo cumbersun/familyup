@@ -31,3 +31,15 @@ export async function correctCognition(
 ) {
   await request('/family/cognition/corrections', 'POST', signal, { blockId, kind, text }, token, key);
 }
+
+export async function addCognitionObservation(
+  token: string,
+  signal: AbortSignal,
+  blockId: string,
+  text: string,
+  key: string,
+  date: string,
+) {
+  const occurrence = date ? { occurredFrom: date, occurredTo: date } : {};
+  await request('/family/cognition/observations', 'POST', signal, { blockId, text, ...occurrence }, token, key);
+}

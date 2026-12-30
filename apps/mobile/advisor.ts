@@ -2,7 +2,7 @@ import { request } from './auth';
 
 export type Conversation = { id: string; cursor: string; title: string };
 export type Reply = {
-  state: 'pending' | 'generating' | 'failed' | 'completed';
+  state: 'pending' | 'generating' | 'failed' | 'completed' | 'cancelled' | 'invalidated';
   reply?: string;
   notice?: string;
   contextSources?: { id: string; revision: number }[];
@@ -32,7 +32,13 @@ export async function saveMessage(token: string, signal: AbortSignal, id: string
   return response.json();
 }
 
-export async function requestReply(token: string, signal: AbortSignal, id: string): Promise<Reply> {
-  const response = await request('/advisor/messages/' + id + '/reply', 'POST', signal, undefined, token);
+export async function requestReply(token: string, signal: AbortSignal, id: string, key: string): Promise<Reply> {
+  const response = await request('/advisor/messages/' + id + '/reply', 'POST', signal, undefined, token, key);
   return response.json();
+}
+
+export async function cancelReply(token: string, signal: AbortSignal, id: string, key: string): Promise<boolean> {
+  const response = await request('/advisor/messages/' + id + '/reply/cancel', 'POST', signal, undefined, token, key);
+  const result: { state: string } = await response.json();
+  return result.state === 'cancelled';
 }

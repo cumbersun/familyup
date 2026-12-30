@@ -63,6 +63,22 @@ func TestCognitionCorrectionsAreImmediateAndDurable(t *testing.T) {
 		t.Fatal("expected one initial observation")
 	}
 	block := doc.Manifest[0].ID
+	const supplemental = "补充观察：孩子自己把玩具放回盒子。"
+	observationPath := cognition + "/observations"
+	observationKey := map[string]string{"Idempotency-Key": "supplement-observation"}
+	input := map[string]string{"blockId": block, "text": supplemental}
+	var added, repeated struct{ ID, Text string }
+	other.call(t, http.MethodPost, observationPath, other.token, observationKey, input, http.StatusNotFound, nil)
+	owner.call(t, http.MethodPost, observationPath, owner.token, observationKey, input, http.StatusCreated, &added)
+	owner.call(t, http.MethodPost, observationPath, owner.token, observationKey, input, http.StatusOK, &repeated)
+	if added.ID == "" || added != repeated || added.Text != supplemental {
+		t.Fatal("supplement was not preserved as a new idempotent original")
+	}
+	extract("extract_diary")
+	owner.call(t, http.MethodGet, cognition, owner.token, nil, nil, http.StatusOK, &doc)
+	if !strings.Contains(doc.Markdown, observation) {
+		t.Fatal("adding an observation disabled the original")
+	}
 	const interpretation = "我理解为他想自己试试，不代表在所有场合都愿意独立完成。"
 	change := map[string]string{"blockId": block, "kind": "interpretation", "text": interpretation}
 	key := map[string]string{"Idempotency-Key": "explain-observation"}
@@ -124,5 +140,9 @@ func TestCognitionCorrectionsAreImmediateAndDurable(t *testing.T) {
 	if doc.Version != 3 || strings.Contains(doc.Markdown, observation) || strings.Contains(doc.Markdown, "失效观察拆分") ||
 		!strings.Contains(doc.Markdown, fact) || !strings.Contains(doc.Markdown, interpretation) {
 		t.Fatal("reorganization did not preserve the correction across an overlapping event split")
+	}
+	owner.call(t, http.MethodGet, "/sources/"+added.ID, owner.token, nil, nil, http.StatusOK, &repeated)
+	if repeated.Text != supplemental || repeated.ID != added.ID {
+		t.Fatal("correcting an older observation removed the independent supplement")
 	}
 }
