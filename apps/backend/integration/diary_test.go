@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,20 +196,34 @@ func TestDiaryAnalysisRetryAndContinuation(t *testing.T) {
 func TestMVPOptionalTitlesAndRequiredBody(t *testing.T) {
 	db := openTestDB(t)
 	owner := newQueueFixture(t, db, family.PrototypeProvider(""))
-	var diary struct{ ID, Title, Text string }
+	longTitle := strings.Repeat("标", 121)
+	var diary, sameDiary struct{ ID, Title, Text string }
 	diaryKey := map[string]string{"Idempotency-Key": "mvp-optional-diary-title"}
 	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
 		map[string]string{"entry": "diary", "title": "仅有标题", "text": "  "}, http.StatusBadRequest, nil)
 	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
-		map[string]string{"entry": "diary", "title": "假日", "text": "虚构日记原文"}, http.StatusCreated, &diary)
-	if diary.Title != "假日" || diary.Text != "虚构日记原文" {
-		t.Fatalf("unexpected diary record: %+v", diary)
+		map[string]string{"entry": "diary", "title": longTitle, "text": "虚构日记原文"}, http.StatusBadRequest, nil)
+	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
+		map[string]string{"entry": "diary", "title": "  假日  ", "text": "虚构日记原文"}, http.StatusCreated, &diary)
+	owner.call(t, http.MethodPost, "/sources", owner.token, diaryKey,
+		map[string]string{"entry": "diary", "title": "假日", "text": "虚构日记原文"}, http.StatusOK, &sameDiary)
+	if diary.Title != "假日" || diary.Text != "虚构日记原文" || diary != sameDiary {
+		t.Fatalf("unexpected diary record: %+v / %+v", diary, sameDiary)
 	}
 	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
 		map[string]any{"text": "旧客户端编辑", "expectedRevision": 1}, http.StatusOK, &diary)
 	if diary.Title != "假日" {
 		t.Fatal("legacy edit omitted the title and erased it")
 	}
+	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
+		map[string]any{"title": longTitle, "text": "超长标题", "expectedRevision": 2}, http.StatusBadRequest, nil)
+	var cleared struct{ ID, Title, Text string }
+	owner.call(t, http.MethodPatch, "/sources/"+diary.ID, owner.token, nil,
+		map[string]any{"title": "   ", "text": "清空标题编辑", "expectedRevision": 2}, http.StatusOK, &cleared)
+	if cleared.Title != "" {
+		t.Fatalf("whitespace-only title was not normalized to empty: %q", cleared.Title)
+	}
+	diary = cleared
 	var diaries []struct{ ID, Title, Text string }
 	owner.call(t, http.MethodGet, "/diary", owner.token, nil, nil, http.StatusOK, &diaries)
 	if len(diaries) != 1 || diaries[0] != diary {
@@ -218,6 +233,8 @@ func TestMVPOptionalTitlesAndRequiredBody(t *testing.T) {
 	const conversations = "/advisor/conversations"
 	titleKey := map[string]string{"Idempotency-Key": "mvp-optional-advisor-title"}
 	var conversation, same struct{ ID, Title string }
+	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
+		map[string]string{"title": longTitle}, http.StatusBadRequest, nil)
 	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,
 		map[string]string{"title": "  虚构咨询  "}, http.StatusOK, &conversation)
 	owner.call(t, http.MethodPost, conversations, owner.token, titleKey,

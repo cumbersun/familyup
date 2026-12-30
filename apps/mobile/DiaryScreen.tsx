@@ -34,7 +34,9 @@ export function DiaryScreen({
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [listOffset, setListOffset] = useState(0);
+  const listRef = useRef<FlatList<DiaryEntry>>(null);
+  const savedOffset = useRef(0);
+  const needsRestore = useRef(false);
   const scrollOffset = useRef(0);
   const [hasMore, setHasMore] = useState(false);
   const [reload, setReload] = useState(0);
@@ -210,7 +212,10 @@ export function DiaryScreen({
     setActive(entry);
     setText(entry?.text ?? '');
     setTitle(entry?.title ?? '');
-    if (page === 'list') setListOffset(scrollOffset.current);
+    if (page === 'list') {
+      savedOffset.current = scrollOffset.current;
+      needsRestore.current = scrollOffset.current > 0;
+    }
     setDate(entry?.occurredFrom ?? '');
     setNotice('');
     setError('');
@@ -244,11 +249,16 @@ export function DiaryScreen({
       }
       const result = await saveDiary(token, signal, text, title, date, active, draftRequest.current.key);
       if (signal.aborted) return;
-      setActive(result);
+      const updated = active ? { ...result, recordedAt: active.recordedAt } : result;
+      setActive(updated);
       setEntries(current => active
-        ? current.map(entry => entry.id === result.id ? { ...entry, ...result } : entry)
+        ? current.map(entry => entry.id === result.id ? { ...result, recordedAt: entry.recordedAt } : entry)
         : [result, ...current.filter(entry => entry.id !== result.id)]);
-      if (!active) setListOffset(0);
+      if (!active) {
+        savedOffset.current = 0;
+        needsRestore.current = false;
+        scrollOffset.current = 0;
+      }
       setCheck(null);
       setAnalysis(null);
       setAnalysisLoadFailed(false);
@@ -287,7 +297,7 @@ export function DiaryScreen({
             editable={!busy} style={[styles.input, styles.body]} textAlignVertical="top" />
           <Text>标题（选填）</Text>
           <TextInput accessibilityLabel="日记标题" style={styles.input} value={title}
-            editable={!busy} onChangeText={setTitle} />
+            maxLength={120} editable={!busy} onChangeText={setTitle} />
           <Text>发生日期（选填）</Text>
           <TextInput accessibilityLabel="发生日期" placeholder="发生日期（选填，YYYY-MM-DD）"
             value={date} onChangeText={setDate} maxLength={10} editable={!busy} style={styles.input} />
@@ -311,7 +321,7 @@ export function DiaryScreen({
           setNotice('');
           setCheck(null);
         }} />
-        <Text accessibilityRole="header" style={styles.title}>{current.title || '日记详情'}</Text>
+        <Text accessibilityRole="header" style={styles.title}>{current.title?.trim() || '日记详情'}</Text>
         <Text>发生日期 {current.occurredFrom ?? '未知'}</Text>
         <Text>记录日期 {new Date(current.recordedAt ?? current.savedAt).toLocaleDateString('zh-CN')}</Text>
         <Text selectable>{current.text}</Text>
@@ -382,8 +392,14 @@ export function DiaryScreen({
         }} /> : null}
       </View>
       <FlatList
+        ref={listRef}
         contentContainerStyle={styles.content}
-        contentOffset={{ x: 0, y: listOffset }}
+        onContentSizeChange={() => {
+          if (needsRestore.current) {
+            needsRestore.current = false;
+            listRef.current?.scrollToOffset({ offset: savedOffset.current, animated: false });
+          }
+        }}
         onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}
         scrollEventThrottle={32}
         data={entries}
@@ -400,13 +416,14 @@ export function DiaryScreen({
           <View style={styles.card}>
             <View style={styles.entryPreview}>
               <Text style={styles.entryDate}>{new Date(item.recordedAt ?? item.savedAt).toLocaleDateString('zh-CN')}</Text>
-              <Text style={styles.entryExcerpt} numberOfLines={2}>{item.title || item.text}</Text>
+              <Text style={styles.entryExcerpt} numberOfLines={2}>{item.title?.trim() || item.text}</Text>
             </View>
             <Button title="查看日记" disabled={busy} onPress={() => void run(async signal => {
               const result = await readDiary(token, signal, item.id);
               if (!signal.aborted) {
-                setListOffset(scrollOffset.current);
-                setActive({ ...item, ...result });
+                savedOffset.current = scrollOffset.current;
+                needsRestore.current = scrollOffset.current > 0;
+                setActive({ ...result, recordedAt: item.recordedAt });
                 setCheck(null);
                 setAnalysis(null);
                 setAnalysisLoadFailed(false);

@@ -111,7 +111,7 @@ func createAdvisorConversation(w http.ResponseWriter, r *http.Request, tx *sql.T
 		return
 	}
 	input.Title = strings.TrimSpace(input.Title)
-	if strings.ContainsRune(input.Title, 0) {
+	if !validRecordTitle(input.Title) {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}

@@ -34,7 +34,9 @@ export function AdvisorScreen({
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [moreConversations, setMoreConversations] = useState(false);
-  const [listOffset, setListOffset] = useState(0);
+  const listRef = useRef<FlatList<Conversation>>(null);
+  const savedOffset = useRef(0);
+  const needsRestore = useRef(false);
   const scrollOffset = useRef(0);
   const listLoaded = useRef(false);
   const [error, setError] = useState('');
@@ -96,7 +98,10 @@ export function AdvisorScreen({
   }, [activeId, reload, token]);
 
   function openConversation(item: Conversation | null) {
-    if (item) setListOffset(scrollOffset.current);
+    if (item) {
+      savedOffset.current = scrollOffset.current;
+      needsRestore.current = scrollOffset.current > 0;
+    }
     setLoading(true);
     setError('');
     setMessages([]);
@@ -167,6 +172,7 @@ export function AdvisorScreen({
       createRequest.current = undefined;
       setTitle('');
       setConversations(current => [item, ...current.filter(previous => previous.id !== item.id)]);
+      scrollOffset.current = 0;
       openConversation(item);
     }, '新建失败，请重试。');
   }
@@ -261,8 +267,14 @@ export function AdvisorScreen({
     return (
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <FlatList
+          ref={listRef}
           contentContainerStyle={styles.list}
-          contentOffset={{ x: 0, y: listOffset }}
+          onContentSizeChange={() => {
+            if (needsRestore.current) {
+              needsRestore.current = false;
+              listRef.current?.scrollToOffset({ offset: savedOffset.current, animated: false });
+            }
+          }}
           onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }}
           scrollEventThrottle={32}
           keyboardShouldPersistTaps="handled"
@@ -271,7 +283,7 @@ export function AdvisorScreen({
               <Text accessibilityRole="header" style={styles.title}>顾问</Text>
               <Landscape />
               <Text>咨询标题（选填）</Text>
-              <TextInput accessibilityLabel="咨询标题" value={title} onChangeText={setTitle} editable={!busy} />
+              <TextInput accessibilityLabel="咨询标题" value={title} onChangeText={setTitle} maxLength={120} editable={!busy} />
               <Button variant="primary" title="新咨询" disabled={busy || loading} onPress={start} />
               {!guidanceAllowed && <Text>当前年龄资料适用低风险通用指导。可在「我的」更新年龄。</Text>}
               {status ? <Text accessibilityLiveRegion="polite">{status}</Text> : null}

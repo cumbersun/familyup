@@ -121,9 +121,15 @@ func decodeSource(r *http.Request, target any) bool {
 	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
 }
 
+const maxRecordTitleRunes = 120
+
+func validRecordTitle(title string) bool {
+	return !strings.ContainsRune(title, 0) && utf8.RuneCountInString(title) <= maxRecordTitleRunes
+}
+
 func (body sourceBody) valid() bool {
 	if strings.TrimSpace(body.Text) == "" || utf8.RuneCountInString(body.Text) > 16000 ||
-		strings.ContainsRune(body.Text, 0) || strings.ContainsRune(body.Title, 0) {
+		strings.ContainsRune(body.Text, 0) || !validRecordTitle(body.Title) {
 		return false
 	}
 	if body.OccurredFrom == "" && body.OccurredTo == "" {
@@ -218,8 +224,13 @@ func enqueueSourceExtract(ctx context.Context, tx *sql.Tx, familyID string, reco
 func createSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, userID string) {
 	var input sourceCreate
 	key := r.Header.Get("Idempotency-Key")
-	if !sourceKey.MatchString(key) || !decodeSource(r, &input) || !input.valid() ||
+	if !sourceKey.MatchString(key) || !decodeSource(r, &input) ||
 		(input.Entry != "advisor" && input.Entry != "diary") || (input.Entry == "advisor" && input.Title != "") {
+		profileError(w, r, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	input.Title = strings.TrimSpace(input.Title)
+	if !input.valid() {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
 	}
@@ -311,10 +322,17 @@ func editSource(w http.ResponseWriter, r *http.Request, tx *sql.Tx, familyID, _ 
 		return
 	}
 	var input sourceEdit
-	if !decodeSource(r, &input) || !input.valid() || input.ExpectedRevision < 1 ||
-		(input.Title != nil && strings.ContainsRune(*input.Title, 0)) {
+	if !decodeSource(r, &input) || !input.valid() || input.ExpectedRevision < 1 {
 		profileError(w, r, http.StatusBadRequest, "invalid_input")
 		return
+	}
+	if input.Title != nil {
+		trimmed := strings.TrimSpace(*input.Title)
+		if !validRecordTitle(trimmed) {
+			profileError(w, r, http.StatusBadRequest, "invalid_input")
+			return
+		}
+		input.Title = &trimmed
 	}
 	ctx := r.Context()
 	record, err := readSource(tx.QueryRowContext(ctx, sourceFields+effectiveSourceFilter+" AND s.id = $2 AND r.revision = s.current_revision", familyID, id))
