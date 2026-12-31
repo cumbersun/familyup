@@ -1,4 +1,6 @@
-# 工程方法与 pstack 融合规则
+# 工程方法与 pstack 融合规则（仅限本地交互面）
+
+> **执行面硬边界**：本文件面向**本地交互会话**的动态工程触发。MultiCA 无人值守 Worker / Verifier **禁止加载本文件**（高频触发已内联进 `docs/automation/multica-instructions/worker-agent.md`），且无人值守面严禁自动触发 `pstack-swarm`、`pstack-arena`、`pstack-show-me-your-work`、`pstack-mode`、`pstack-figure-it-out`、`principle-never-block-on-the-human`。
 
 FamilyUp 以 **Embedded 模式** 复用仓库已安装的 `pstack-*` 与 `principle-*` 能力（位于 `.agents/skills/`）。项目治理、业务不变量和生命周期由 FamilyUp 独占，通用工程方法按事件和风险动态触发。
 

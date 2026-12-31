@@ -13,7 +13,16 @@ const mobileConfig = fixupConfigRules(expoConfig).map(config => {
 });
 
 export default defineConfig(
-  globalIgnores(['**/.expo/**', '**/dist/**', '**/coverage/**', 'docs/家庭成长原型/**']),
+  globalIgnores([
+    '**/.expo/**',
+    '**/dist/**',
+    '**/coverage/**',
+    // Static UI design prototypes (not runtime app code; remove if prototypes are archived out of repo)
+    'docs/家庭成长原型/**',
+    'docs/家庭成长原型-v2/**',
+    // Vendored third-party pstack-statechart helper scripts (not FamilyUp product code; remove if externalized)
+    '.agents/skills/pstack-statechart/**',
+  ]),
   {
     files: ['apps/mobile/**/*.{js,ts,tsx}'],
     extends: mobileConfig,

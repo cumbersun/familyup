@@ -1,0 +1,23 @@
+{
+  "loginResponse": {
+    "username": "demo-parent",
+    "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "profileState": {
+    "invalidationEpoch": 3,
+    "policyVersion": "mvp-v1",
+    "consentGranted": true,
+    "consentGrantedAt": "2026-12-30T08:00:00Z",
+    "profile": {
+      "ageKind": "completed_years",
+      "ageAsOf": "2026-12-30",
+      "reportedAgeYears": 4,
+      "ageYears": 4,
+      "childNickname": "团团",
+      "parentName": "林女士",
+      "parentRelation": "妈妈",
+      "background": "三口之家，虚构测试资料",
+      "personalizedGuidanceAllowed": true
+    }
+  }
+}

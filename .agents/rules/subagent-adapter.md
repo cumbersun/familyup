@@ -1,6 +1,8 @@
-# Subagent 契约与平台适配
+# Subagent 契约与平台适配（仅限本地交互面）
 
-本文件是 FamilyUp 全部直接、间接及 pstack 派发 Subagent 的唯一委派契约与平台适配规范。在 FamilyUp 中，本契约 **覆盖** `pstack-mode/references/runtime.md` 与 `pstack-mode/worker.md`。
+> **执行面硬边界**：本文件仅用于**本地交互会话**派发同会话原生 Subagent（如 `familyup-verify`）。在 MultiCA 无人值守流水线中，Worker（Antigravity）与 Verifier（Codex）已通过独立进程、独立 worktree 与异构模型实现更强物理隔离，**MultiCA Worker 与 Verifier 均禁止加载本文件或嵌套派发 Subagent**。
+
+本文件是 FamilyUp 全部本地直接、间接及 pstack 派发 Subagent 的唯一委派契约与平台适配规范。在 FamilyUp 中，本契约 **覆盖** `pstack-mode/references/runtime.md` 与 `pstack-mode/worker.md`。
 
 ## 1. 统一委派契约
 

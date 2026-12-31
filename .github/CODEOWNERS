@@ -1,0 +1,21 @@
+# FamilyUp sensitive paths requiring maintainer (@cumbersun) review & merge
+# Aligned with docs/automation/autopilot.json human_approval_paths
+/apps/backend/internal/auth/ @cumbersun
+/apps/backend/internal/llm/ @cumbersun
+/apps/backend/internal/stt/ @cumbersun
+/apps/backend/internal/knowledge/ @cumbersun
+/apps/backend/internal/family/*.go @cumbersun
+/apps/backend/cmd/api/main.go @cumbersun
+/apps/backend/cmd/worker/main.go @cumbersun
+/apps/backend/cmd/migrate/ @cumbersun
+/apps/backend/cmd/replay-deletions/ @cumbersun
+/knowledge/ @cumbersun
+/evals/ @cumbersun
+/deploy/ @cumbersun
+/.github/ @cumbersun
+/eslint.config.mjs @cumbersun
+/tooling/guardrails.test.cjs @cumbersun
+/docs/automation/ @cumbersun
+/docs/VALIDATION.md @cumbersun
+/docs/G1-DECISION.md @cumbersun
+/docs/validation/ @cumbersun

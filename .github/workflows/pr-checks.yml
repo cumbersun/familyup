@@ -1,0 +1,203 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  detect-changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-latest
+    outputs:
+      mobile: ${{ steps.filter.outputs.mobile }}
+      mobile_contract: ${{ steps.filter.outputs.mobile_contract }}
+      backend: ${{ steps.filter.outputs.backend }}
+      migrations: ${{ steps.filter.outputs.migrations }}
+      evals_assets: ${{ steps.filter.outputs.evals_assets }}
+      tooling_scripts: ${{ steps.filter.outputs.tooling_scripts }}
+      base_sha: ${{ steps.filter.outputs.base_sha }}
+      head_sha: ${{ steps.filter.outputs.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+            CHANGED=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          else
+            BASE_SHA=""
+            HEAD_SHA="${{ github.sha }}"
+            CHANGED="__ALL__"
+          fi
+
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+          has_match() {
+            if [[ "$CHANGED" == "__ALL__" ]]; then
+              echo "true"
+            elif echo "$CHANGED" | grep -qE "$1"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          echo "mobile=$(has_match '^(apps/mobile/|package\.json$|package-lock\.json$|eslint\.config\.mjs$|tsconfig\.json$|tooling/guardrails\.test\.cjs$|tooling/compiler-probe\.jsx$|tooling/mobile-client\.test\.cjs$)')" >> "$GITHUB_OUTPUT"
+          echo "mobile_contract=$(has_match '^(apps/mobile/|contracts/|apps/backend/internal/(auth|family)/|tooling/mobile-client\.test\.cjs$|package\.json$|package-lock\.json$)')" >> "$GITHUB_OUTPUT"
+          echo "backend=$(has_match '^(apps/backend/|tooling/check-backend\.sh$|contracts/|evals/datasets/)')" >> "$GITHUB_OUTPUT"
+          echo "migrations=$(has_match '^apps/backend/cmd/migrate/')" >> "$GITHUB_OUTPUT"
+          echo "evals_assets=$(has_match '^(evals/|knowledge/)')" >> "$GITHUB_OUTPUT"
+          echo "tooling_scripts=$(has_match '^(scripts/automation/|tooling/agent-usage-stats\.py$|tooling/test_agent_usage_stats\.py$)')" >> "$GITHUB_OUTPUT"
+
+  hygiene-and-privacy:
+    name: Hygiene, Symlinks, Migrations & Scripts
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run repository hygiene and migration sequence checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${{ needs.detect-changes.outputs.base_sha }}" ]]; then
+            python3 scripts/automation/check-hygiene.py \
+              --base "${{ needs.detect-changes.outputs.base_sha }}" \
+              --head "${{ needs.detect-changes.outputs.head_sha }}"
+          else
+            python3 scripts/automation/check-hygiene.py
+          fi
+
+      - name: Run automation & tooling Python unit tests
+        if: needs.detect-changes.outputs.tooling_scripts == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -W error -m unittest discover -s scripts/automation -p 'test_*.py' -v
+          python3 -m unittest tooling/test_agent_usage_stats.py -v
+
+  mobile-contract-tests:
+    name: Mobile Client & Contract Tests
+    needs: detect-changes
+    if: needs.detect-changes.outputs.mobile_contract == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: node --test tooling/mobile-client.test.cjs
+
+  mobile-verify:
+    name: Mobile Verify & Guardrails
+    needs: detect-changes
+    if: needs.detect-changes.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/mobile/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix apps/mobile
+      - run: npm run verify
+
+  backend-pg16:
+    name: Backend Build, Migrations & PG16 Tests
+    needs: detect-changes
+    if: needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/backend/go.mod
+          cache-dependency-path: apps/backend/go.sum
+      - name: Run backend tests (and clean empty-DB migration round-trip when migrations changed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ needs.detect-changes.outputs.migrations }}" == "true" ]]; then
+            GOMAXPROCS=2 GO_TEST_P=1 bash tooling/check-backend.sh --verify-migrations
+          else
+            GOMAXPROCS=2 GO_TEST_P=1 bash tooling/check-backend.sh
+          fi
+
+  dataset-integrity:
+    name: Evals Dataset Integrity (Not AI Safety Proof)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.evals_assets == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node evals/runner.mjs --stage all --mode simulated
+
+  pr-gate:
+    name: pr-gate
+    needs:
+      - detect-changes
+      - hygiene-and-privacy
+      - mobile-contract-tests
+      - mobile-verify
+      - backend-pg16
+      - dataset-integrity
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce terminal gate across all upstream jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_result() {
+            local name="$1"
+            local res="$2"
+            local allow_skip="$3"
+            echo "Job ${name}: ${res}"
+            if [[ "$res" == "success" ]]; then
+              return 0
+            fi
+            if [[ "$allow_skip" == "true" && "$res" == "skipped" ]]; then
+              return 0
+            fi
+            echo "GATE FAILED: ${name} ended with '${res}'" >&2
+            return 1
+          }
+
+          check_result "detect-changes" "${{ needs.detect-changes.result }}" "false"
+          check_result "hygiene-and-privacy" "${{ needs.hygiene-and-privacy.result }}" "false"
+          check_result "mobile-contract-tests" "${{ needs.mobile-contract-tests.result }}" "true"
+          check_result "mobile-verify" "${{ needs.mobile-verify.result }}" "true"
+          check_result "backend-pg16" "${{ needs.backend-pg16.result }}" "true"
+          check_result "dataset-integrity" "${{ needs.dataset-integrity.result }}" "true"
+          echo "ALL REQUIRED CHECKS PASSED."

@@ -109,6 +109,30 @@ class AgentUsageStatsTests(unittest.TestCase):
             self.assertTrue(MOD.path_matches_repo("/other/worktree/familyup", catalog))
             self.assertFalse(MOD.path_matches_repo("/home/familyup/other-repo", catalog))
 
+    def test_path_matches_multica_uuid_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = make_fake_repo(root)
+            catalog = MOD.discover_catalog(repo)
+            # Simulated MultiCA UUID worktree whose .git remote points to familyup
+            wt_match = root / ".worktrees" / ".repos" / "daec01a1-786c-478d" / "issue-1"
+            (wt_match / ".git").mkdir(parents=True)
+            (wt_match / ".git" / "config").write_text(
+                '[remote "origin"]\n\turl = https://github.com/cumbersun/familyup.git\n',
+                encoding="utf-8",
+            )
+            # Simulated MultiCA UUID worktree belonging to shiphelm (must NOT match)
+            wt_other = root / ".worktrees" / ".repos" / "5d847efc-f9f7-4c5d" / "issue-2"
+            (wt_other / ".git").mkdir(parents=True)
+            (wt_other / ".git" / "config").write_text(
+                '[remote "origin"]\n\turl = https://github.com/cumbersun/shiphelm.git\n',
+                encoding="utf-8",
+            )
+            self.assertTrue(MOD.path_matches_repo(str(wt_match), catalog))
+            self.assertTrue(MOD._text_references_repo(f"working in {wt_match}/apps/backend", catalog))
+            self.assertFalse(MOD.path_matches_repo(str(wt_other), catalog))
+            self.assertFalse(MOD._text_references_repo(f"working in {wt_other}/apps/backend", catalog))
+
     def test_codex_tool_dispatch_and_injected_block_stripping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

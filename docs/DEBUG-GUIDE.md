@@ -23,7 +23,7 @@ docker run --name familyup-postgres \
 docker start familyup-postgres
 ```
 
-> **禁忌**：不要 `docker rm -v familyup-postgres`，不要重复运行 `docker run --name familyup-postgres`，不要重跑 `go run ./cmd/migrate up`，避免数据库重建。当前 schema 已是 v20。
+> **禁忌**：不要 `docker rm -v familyup-postgres`，不要重复运行 `docker run --name familyup-postgres`，避免数据库重建。新迁移增量执行 `go run ./cmd/migrate up`，具体版本号以 `apps/backend/cmd/migrate/migrations/` 为准。
 
 ### 1.2 启动后端 API
 
