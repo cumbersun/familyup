@@ -55,6 +55,25 @@ curl -sf http://127.0.0.1:8080/healthz
 2. 如涉及不兼容迁移，先导出 `deletion_ledger` 并备份当前库，再执行 `familyup-migrate down` 回退至目标版本（或恢复升级前加密备份并执行 `familyup-replay-deletions -import <ledger.json>`，见 [BACKUP-DRILL.md](BACKUP-DRILL.md)）。
 3. 切回上一稳定提交镜像启动 `api` 与 `worker`，复核 `/healthz` 与虚构测试账号冒烟。
 
+### 5.3 数据库迁移命令执行注意事项（PowerShell 环境变量绕过）
+
+PowerShell 会把 `DATABASE_URL` 中的 `&` 当作命令分隔符，导致 `go run ./cmd/migrate up` 因 URL 被截断而报 `invalid DATABASE_URL`。
+
+推荐两种绕过方式：
+
+- **使用已编译的 goose 二进制**（推荐）：
+  ```sh
+  /tmp/familyup-migrate.exe up
+  /tmp/familyup-migrate.exe down
+  ```
+  不经过 `go run`，避免 PowerShell 解析 URL 中的 `&`。
+
+- **单条命令封装环境变量**：
+  ```powershell
+  $env:DATABASE_URL="postgres://..."; go run ./cmd/migrate up
+  ```
+  将环境变量赋值与命令放在同一行，避免跨行拆分导致 URL 被截断。
+
 ## 6. 移动端安装、升级与回退手验清单（待用户实机确认）
 
 1. **首次安装**：在目标 Android/iOS 设备安装候选构建（或对应开发构建），指向候选 HTTPS API 地址；注册虚构账号、完成首次授权与年龄填写，确认「顾问 / 日记 / 我的」三个入口正常切换且「服务连接」显示「API 正常」。
