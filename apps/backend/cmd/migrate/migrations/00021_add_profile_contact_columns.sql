@@ -1,11 +1,11 @@
 -- +goose Up
 ALTER TABLE familyup.profiles
-    ADD COLUMN child_nickname text,
-    ADD COLUMN parent_name text,
-    ADD COLUMN parent_relation text;
+    ADD COLUMN IF NOT EXISTS child_nickname text,
+    ADD COLUMN IF NOT EXISTS parent_name text,
+    ADD COLUMN IF NOT EXISTS parent_relation text;
 
 -- +goose Down
 ALTER TABLE familyup.profiles
-    DROP COLUMN child_nickname,
-    DROP COLUMN parent_name,
-    DROP COLUMN parent_relation;
+    DROP COLUMN IF EXISTS child_nickname,
+    DROP COLUMN IF EXISTS parent_name,
+    DROP COLUMN IF EXISTS parent_relation;
