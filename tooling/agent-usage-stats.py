@@ -13,6 +13,8 @@ Multi-host design:
       <out-dir>/<host-id>/report.md
   - `report` subcommand can summarize a single host or merge multiple <host-id>/ folders.
   - Zero prompt text, zero code snippets, and zero secrets are stored in outputs.
+  - When sharing across hosts, prefer passing an anonymous alias via `--host`
+    or `AGENT_STATS_HOST` instead of raw machine hostnames.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import re
 import socket
 import sqlite3
 import sys
+import urllib.parse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,15 +37,44 @@ from typing import Iterable
 
 CLIENTS = ("codex", "antigravity", "opencode")
 
+# Tool name classifications per client
+ANTIGRAVITY_READ_TOOLS = frozenset(
+    {"read_file", "view_file", "view_file_outline", "view_code_item"}
+)
+ANTIGRAVITY_SHELL_TOOLS = frozenset({"run_command", "bash", "shell"})
+ANTIGRAVITY_SUBAGENT_TOOLS = frozenset({"invoke_subagent"})
+
+CODEX_READ_TOOLS = frozenset({"read_file", "view_file", "open_file"})
+CODEX_SHELL_TOOLS = frozenset(
+    {"exec", "exec_command", "shell_command", "shell", "bash", "container.exec"}
+)
+CODEX_SUBAGENT_TOOLS = frozenset({"spawn_agent"})
+
+OPENCODE_READ_TOOLS = frozenset({"read", "view", "read_file"})
+OPENCODE_SHELL_TOOLS = frozenset({"bash", "shell", "exec"})
+OPENCODE_SUBAGENT_TOOLS = frozenset({"task", "subagent"})
+
 # Matches explicit file references to .agents/{skills,rules,workflows}/...
 ASSET_PATH_RE = re.compile(
-    r"(?:\.agents/(?P<kind>skills|rules|workflows)/(?P<rest>[A-Za-z0-9._/\-]+))"
-    r"|(?P<root_agents>(?:^|[\s\"'/`=:(])AGENTS\.md\b)"
+    r"\.agents/(?P<kind>skills|rules|workflows)/(?P<rest>[A-Za-z0-9._/\-]+)"
 )
 
-# Shell commands that only list directory entries rather than reading files
-LISTING_ONLY_CMD_RE = re.compile(
-    r"^\s*(?:ls|tree|find)\b[^|;&]*\.agents/(?:skills|rules|workflows)\s*$"
+# Shell command separators for segment-level read vs. non-read filtering
+SHELL_SEGMENT_SPLIT_RE = re.compile(r"(?:&&|\|\||[;|\n])+")
+
+# Leading command verbs that do NOT read file contents
+NON_READ_SHELL_VERBS = frozenset(
+    {"ls", "tree", "find", "rm", "mv", "cp", "mkdir", "touch", "chmod", "chown", "echo", "printf"}
+)
+NON_READ_GIT_SUBCOMMANDS = frozenset(
+    {"add", "rm", "mv", "status", "diff", "checkout", "restore", "reset", "commit", "log", "ls-files"}
+)
+
+# Injected harness blocks in Codex user messages that should not count as mentions
+CODEX_INJECTED_BLOCK_RE = re.compile(
+    r"<(?:INSTRUCTIONS|environment_context|skills|user_instructions|system_instruction)\b[^>]*>.*?"
+    r"</(?:INSTRUCTIONS|environment_context|skills|user_instructions|system_instruction)>",
+    re.DOTALL | re.IGNORECASE,
 )
 
 
@@ -54,15 +86,26 @@ class RepoCatalog:
     rules: set[str] = field(default_factory=set)
     workflows: set[str] = field(default_factory=set)
 
-    def all_assets(self) -> list[tuple[str, str]]:
-        items: list[tuple[str, str]] = []
-        for name in sorted(self.skills):
-            items.append(("skill", name))
-        for name in sorted(self.rules):
-            items.append(("rule", name))
-        for name in sorted(self.workflows):
-            items.append(("workflow", name))
-        return items
+    def is_empty(self) -> bool:
+        return not (self.skills or self.rules or self.workflows)
+
+
+@dataclass
+class MentionMatcher:
+    pattern: re.Pattern[str] | None
+    lookup: dict[str, tuple[str, str]]
+
+    def find_all(self, text: str) -> set[tuple[str, str]]:
+        if not text or self.pattern is None:
+            return set()
+        hits: set[tuple[str, str]] = set()
+        for match in self.pattern.finditer(text):
+            token = match.group(1)
+            key = token[:-3] if token.endswith(".md") else token
+            asset = self.lookup.get(key)
+            if asset is not None:
+                hits.add(asset)
+        return hits
 
 
 @dataclass
@@ -122,8 +165,10 @@ class SessionRecord:
 
 
 def sanitize_host_id(raw: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip()).strip("-")
-    return cleaned or "unknown-host"
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip()).strip(".-")
+    if not cleaned or cleaned in (".", "..") or "/" in cleaned or "\\" in cleaned:
+        return "unknown-host"
+    return cleaned
 
 
 def default_host_id() -> str:
@@ -146,8 +191,48 @@ def iso_from_epoch_ms(ms: int | float | None) -> str:
     return datetime.fromtimestamp(val, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def parse_iso_datetime(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        s = f"{s}T00:00:00+00:00"
+    elif s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def parse_since(since: str | None) -> datetime | None:
+    if not since:
+        return None
+    dt = parse_iso_datetime(since)
+    if dt is None:
+        raise ValueError(
+            f"Invalid --since value: {since!r} (expected YYYY-MM-DD or ISO-8601 timestamp)"
+        )
+    return dt
+
+
+def passes_since_filter(ts_str: str, since_dt: datetime | None) -> bool:
+    if since_dt is None:
+        return True
+    session_dt = parse_iso_datetime(ts_str)
+    if session_dt is None:
+        return False
+    return session_dt >= since_dt
+
+
 def discover_catalog(repo_root: Path) -> RepoCatalog:
-    catalog = RepoCatalog(repo_root=repo_root.resolve(), repo_name=repo_root.resolve().name)
+    resolved = repo_root.resolve()
+    catalog = RepoCatalog(repo_root=resolved, repo_name=resolved.name)
     agents_dir = catalog.repo_root / ".agents"
 
     skills_dir = agents_dir / "skills"
@@ -169,72 +254,104 @@ def discover_catalog(repo_root: Path) -> RepoCatalog:
     return catalog
 
 
-def build_mention_patterns(catalog: RepoCatalog) -> list[tuple[str, str, re.Pattern[str]]]:
-    patterns: list[tuple[str, str, re.Pattern[str]]] = []
+def build_mention_matcher(catalog: RepoCatalog) -> MentionMatcher:
+    lookup: dict[str, tuple[str, str]] = {}
+    tokens: list[str] = []
+
     for name in sorted(catalog.skills):
-        patterns.append(
-            ("skill", name, re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])"))
-        )
+        lookup[name] = ("skill", name)
+        tokens.append(re.escape(name))
     for name in sorted(catalog.rules):
-        patterns.append(
-            (
-                "rule",
-                name,
-                re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?:\.md)?(?![A-Za-z0-9_-])"),
-            )
-        )
+        lookup.setdefault(name, ("rule", name))
+        tokens.append(rf"{re.escape(name)}(?:\.md)?")
     for name in sorted(catalog.workflows):
-        patterns.append(
-            (
-                "workflow",
-                name,
-                re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?:\.md)?(?![A-Za-z0-9_-])"),
-            )
-        )
-    return patterns
+        lookup.setdefault(name, ("workflow", name))
+        tokens.append(rf"{re.escape(name)}(?:\.md)?")
+
+    if not tokens:
+        return MentionMatcher(pattern=None, lookup=lookup)
+
+    # Sort longest first so overlapping prefixes match greedily
+    tokens.sort(key=len, reverse=True)
+    combined = re.compile(
+        rf"(?<![A-Za-z0-9_-])({'|'.join(tokens)})(?![A-Za-z0-9_-])"
+    )
+    return MentionMatcher(pattern=combined, lookup=lookup)
 
 
 def extract_assets_from_path_text(text: str, catalog: RepoCatalog) -> set[tuple[str, str]]:
-    """Extract (asset_type, asset_name) from file paths or shell commands."""
+    """Extract whitelisted (asset_type, asset_name) from file path text."""
     if not text or ".agents/" not in text:
-        return set()
-    if LISTING_ONLY_CMD_RE.match(text):
         return set()
 
     hits: set[tuple[str, str]] = set()
     for match in ASSET_PATH_RE.finditer(text):
         kind = match.group("kind")
-        rest = match.group("rest")
-        if not kind or not rest:
+        rest = (match.group("rest") or "").strip("/")
+        if not rest:
             continue
-        rest = rest.strip("/")
         if kind == "skills":
             skill_name = rest.split("/", 1)[0]
-            if skill_name and (not catalog.skills or skill_name in catalog.skills):
+            if skill_name in catalog.skills:
                 hits.add(("skill", skill_name))
         elif kind == "rules":
             rule_file = rest.split("/", 1)[0]
             rule_name = rule_file[:-3] if rule_file.endswith(".md") else rule_file
-            if rule_name and (not catalog.rules or rule_name in catalog.rules):
+            if rule_name in catalog.rules:
                 hits.add(("rule", rule_name))
         elif kind == "workflows":
             wf_file = rest.split("/", 1)[0]
             wf_name = wf_file[:-3] if wf_file.endswith(".md") else wf_file
-            if wf_name and (not catalog.workflows or wf_name in catalog.workflows):
+            if wf_name in catalog.workflows:
                 hits.add(("workflow", wf_name))
     return hits
 
 
-def extract_mentions_from_text(
-    text: str,
-    mention_patterns: list[tuple[str, str, re.Pattern[str]]],
-) -> set[tuple[str, str]]:
-    if not text:
+def _is_non_read_shell_segment(segment: str) -> bool:
+    s = segment.strip()
+    if not s:
+        return True
+    # Strip common JS/wrapper prefixes like cmd:"...", ["..."], etc.
+    s = re.sub(r'^(?:cmd|command)\s*:\s*', "", s)
+    s = s.lstrip("\"'([{\t ")
+    # Strip leading KEY=VAL env assignments
+    while True:
+        m = re.match(r"^[A-Za-z_][A-Za-z0-9_]*=\S+\s+(.*)$", s)
+        if not m:
+            break
+        s = m.group(1).lstrip()
+
+    parts = s.split()
+    if not parts:
+        return True
+    verb = os.path.basename(parts[0].strip("\"'"))
+    if verb in NON_READ_SHELL_VERBS:
+        return True
+    if verb == "git" and len(parts) >= 2:
+        subcmd = parts[1].strip("\"'")
+        if subcmd in NON_READ_GIT_SUBCOMMANDS:
+            return True
+    return False
+
+
+def extract_assets_from_shell_command(cmd_text: str, catalog: RepoCatalog) -> set[tuple[str, str]]:
+    """Extract assets from shell commands while filtering non-read verbs (ls/find/git add/rm/etc.)."""
+    if not cmd_text or ".agents/" not in cmd_text:
         return set()
+
+    # For Codex JS-wrapped Promise.allSettled(["cmd1", "cmd2"]) style strings, split quoted entries too
+    chunks: list[str] = []
+    for seg in SHELL_SEGMENT_SPLIT_RE.split(cmd_text):
+        for sub in re.split(r'",\s*"|\', \s*\'', seg):
+            chunks.append(sub)
+
     hits: set[tuple[str, str]] = set()
-    for asset_type, asset_name, pat in mention_patterns:
-        if pat.search(text):
-            hits.add((asset_type, asset_name))
+    for seg in chunks:
+        if ".agents/" not in seg:
+            continue
+        if _is_non_read_shell_segment(seg):
+            continue
+        hits |= extract_assets_from_path_text(seg, catalog)
     return hits
 
 
@@ -245,8 +362,9 @@ def path_matches_repo(path_str: str | None, catalog: RepoCatalog) -> bool:
     repo_str = str(catalog.repo_root)
     if norm == repo_str or norm.startswith(repo_str + os.sep):
         return True
-    parts = Path(norm).parts
-    return catalog.repo_name in parts
+    # Allow matching a clone/worktree on the same host whose terminal directory is repo_name,
+    # without matching unrelated repos under a parent directory/user named repo_name.
+    return Path(norm).name == catalog.repo_name
 
 
 def unquote_if_json_str(value: object) -> str:
@@ -263,14 +381,6 @@ def unquote_if_json_str(value: object) -> str:
     return s
 
 
-def parse_since(since: str | None) -> str | None:
-    if not since:
-        return None
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
-        return f"{since}T00:00:00Z"
-    return since
-
-
 # ---------------------------------------------------------------------------
 # Client 1: Antigravity
 # ---------------------------------------------------------------------------
@@ -285,17 +395,27 @@ def default_antigravity_dirs() -> list[Path]:
     return [p for p in candidates if p.is_dir()]
 
 
+def _text_references_repo(text: str, catalog: RepoCatalog) -> bool:
+    if not text:
+        return False
+    repo_str = str(catalog.repo_root)
+    if repo_str in text:
+        return True
+    # Match /<repo_name>/ only when not preceded by /home or /Users as a username segment
+    if re.search(rf"(?<!/home)(?<!/Users)/{re.escape(catalog.repo_name)}(?:/|\b)", text):
+        return True
+    return False
+
+
 def collect_antigravity(
     catalog: RepoCatalog,
-    mention_patterns: list[tuple[str, str, re.Pattern[str]]],
+    mention_matcher: MentionMatcher,
     host_id: str,
     brain_dirs: list[Path],
-    since_iso: str | None,
+    since_dt: datetime | None,
 ) -> list[SessionRecord]:
     records: list[SessionRecord] = []
-    repo_marker = str(catalog.repo_root)
-    repo_name_marker = f"/{catalog.repo_name}/"
-    repo_name_end_marker = f"/{catalog.repo_name}"
+    seen_real_files: set[Path] = set()
 
     for brain_dir in brain_dirs:
         if not brain_dir.is_dir():
@@ -303,9 +423,16 @@ def collect_antigravity(
         pattern = str(brain_dir / "*" / ".system_generated" / "logs" / "transcript.jsonl")
         for transcript_path_str in sorted(glob.glob(pattern)):
             transcript_path = Path(transcript_path_str)
+            real_path = transcript_path.resolve()
+            if real_path in seen_real_files:
+                continue
+            seen_real_files.add(real_path)
+
             conv_id = transcript_path.parents[2].name
             belongs_to_repo = False
             first_ts = ""
+            first_user_seen = False
+            is_subagent = False
             read_assets: set[tuple[str, str]] = set()
             mentioned_assets: set[tuple[str, str]] = set()
             used_subagent = False
@@ -324,70 +451,65 @@ def collect_antigravity(
                         obj = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(obj, dict):
+                        continue
 
                     ts = obj.get("created_at") or ""
-                    if ts and not first_ts:
+                    if isinstance(ts, str) and ts and not first_ts:
                         first_ts = ts
 
                     step_type = obj.get("type")
                     content = obj.get("content")
                     if isinstance(content, str):
-                        if (
-                            not belongs_to_repo
-                            and (
-                                repo_marker in content
-                                or repo_name_marker in content
-                                or ".agents/skills/familyup-" in content
-                            )
-                        ):
+                        if not belongs_to_repo and _text_references_repo(content, catalog):
                             belongs_to_repo = True
+                        if step_type == "USER_INPUT" and not first_user_seen:
+                            first_user_seen = True
+                            if (
+                                "Base Worker Contract" in content
+                                or "<SYSTEM_MESSAGE>" in content
+                                or "sender=" in content
+                            ):
+                                is_subagent = True
                         if step_type in ("USER_INPUT", "PLANNER_RESPONSE"):
-                            mentioned_assets |= extract_mentions_from_text(
-                                content, mention_patterns
-                            )
+                            mentioned_assets |= mention_matcher.find_all(content)
 
-                    for tc in obj.get("tool_calls") or []:
+                    tool_calls = obj.get("tool_calls")
+                    if not isinstance(tool_calls, list):
+                        continue
+                    for tc in tool_calls:
                         if not isinstance(tc, dict):
                             continue
                         tname = str(tc.get("name") or "")
-                        args = tc.get("args") or {}
+                        args = tc.get("args")
                         if not isinstance(args, dict):
                             continue
 
-                        if tname == "invoke_subagent":
+                        if tname in ANTIGRAVITY_SUBAGENT_TOOLS:
                             used_subagent = True
 
-                        # Check workspace affiliation from any path/command argument
                         for val in args.values():
                             sval = unquote_if_json_str(val)
-                            if (
-                                not belongs_to_repo
-                                and (
-                                    repo_marker in sval
-                                    or repo_name_marker in sval
-                                    or sval.endswith(repo_name_end_marker)
-                                    or ".agents/skills/familyup-" in sval
-                                )
-                            ):
+                            if not belongs_to_repo and _text_references_repo(sval, catalog):
                                 belongs_to_repo = True
 
-                        if tname in ("read_file", "view_file", "view_file_outline", "view_code_item"):
+                        if tname in ANTIGRAVITY_READ_TOOLS:
                             target = unquote_if_json_str(
                                 args.get("Path") or args.get("AbsolutePath") or args.get("File") or ""
                             )
                             read_assets |= extract_assets_from_path_text(target, catalog)
-                        elif tname in ("run_command", "bash", "shell"):
-                            cmd = unquote_if_json_str(args.get("CommandLine") or args.get("command") or "")
-                            read_assets |= extract_assets_from_path_text(cmd, catalog)
-                        elif tname == "invoke_subagent":
-                            prompt = unquote_if_json_str(args.get("Prompt") or "")
-                            mentioned_assets |= extract_mentions_from_text(
-                                prompt, mention_patterns
+                        elif tname in ANTIGRAVITY_SHELL_TOOLS:
+                            cmd = unquote_if_json_str(
+                                args.get("CommandLine") or args.get("command") or ""
                             )
+                            read_assets |= extract_assets_from_shell_command(cmd, catalog)
+                        elif tname in ANTIGRAVITY_SUBAGENT_TOOLS:
+                            prompt = unquote_if_json_str(args.get("Prompt") or "")
+                            mentioned_assets |= mention_matcher.find_all(prompt)
 
             if not belongs_to_repo:
                 continue
-            if since_iso and first_ts and first_ts < since_iso:
+            if not passes_since_filter(first_ts, since_dt):
                 continue
 
             records.append(
@@ -396,7 +518,7 @@ def collect_antigravity(
                     client="antigravity",
                     session_id=hash_session_id("antigravity", conv_id),
                     ts=first_ts,
-                    is_subagent=False,
+                    is_subagent=is_subagent,
                     used_subagent=used_subagent,
                     read_assets=read_assets,
                     mentioned_assets=mentioned_assets,
@@ -414,27 +536,48 @@ def default_codex_dir() -> Path:
     return Path.home() / ".codex" / "sessions"
 
 
-def _extract_codex_message_text(payload: dict) -> str:
+def _extract_codex_message_text(payload: dict, role: str) -> str:
     content = payload.get("content")
     if isinstance(content, str):
-        return content
-    if isinstance(content, list):
+        text = content
+    elif isinstance(content, list):
         parts: list[str] = []
         for item in content:
             if isinstance(item, dict):
                 txt = item.get("text") or item.get("input_text") or item.get("output_text")
                 if isinstance(txt, str):
                     parts.append(txt)
-        return "\n".join(parts)
-    return ""
+        text = "\n".join(parts)
+    else:
+        return ""
+
+    if role == "user":
+        text = CODEX_INJECTED_BLOCK_RE.sub("", text)
+    return text
+
+
+def _parse_codex_tool_arg(raw_arg: object) -> tuple[str, dict | None]:
+    if isinstance(raw_arg, dict):
+        return json.dumps(raw_arg, ensure_ascii=False), raw_arg
+    if isinstance(raw_arg, str):
+        stripped = raw_arg.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    return raw_arg, parsed
+            except json.JSONDecodeError:
+                pass
+        return raw_arg, None
+    return "", None
 
 
 def collect_codex(
     catalog: RepoCatalog,
-    mention_patterns: list[tuple[str, str, re.Pattern[str]]],
+    mention_matcher: MentionMatcher,
     host_id: str,
     sessions_dir: Path,
-    since_iso: str | None,
+    since_dt: datetime | None,
 ) -> list[SessionRecord]:
     records: list[SessionRecord] = []
     if not sessions_dir.is_dir():
@@ -443,6 +586,7 @@ def collect_codex(
     for jsonl_path in sorted(sessions_dir.rglob("*.jsonl")):
         belongs_to_repo = False
         session_raw_id = jsonl_path.stem
+        seen_session_meta = False
         first_ts = ""
         read_assets: set[tuple[str, str]] = set()
         mentioned_assets: set[tuple[str, str]] = set()
@@ -463,9 +607,11 @@ def collect_codex(
                     obj = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(obj, dict):
+                    continue
 
                 ts = obj.get("timestamp") or ""
-                if ts and not first_ts:
+                if isinstance(ts, str) and ts and not first_ts:
                     first_ts = ts
 
                 ev_type = obj.get("type")
@@ -474,7 +620,13 @@ def collect_codex(
                     continue
 
                 if ev_type == "session_meta":
-                    session_raw_id = str(payload.get("session_id") or payload.get("id") or session_raw_id)
+                    # Subagent rollouts contain a second session_meta for the parent thread;
+                    # keep the first session_meta's thread-specific `id` so subagents stay distinct.
+                    if not seen_session_meta:
+                        seen_session_meta = True
+                        session_raw_id = str(
+                            payload.get("id") or payload.get("session_id") or session_raw_id
+                        )
                     cwd = payload.get("cwd")
                     roots = payload.get("runtime_workspace_roots") or []
                     if path_matches_repo(cwd, catalog) or any(
@@ -495,27 +647,52 @@ def collect_codex(
                     ptype = payload.get("type")
                     if ptype in ("custom_tool_call", "function_call"):
                         tname = str(payload.get("name") or "")
-                        if tname == "spawn_agent":
-                            used_subagent = True
-                        raw_arg = payload.get("input") or payload.get("arguments") or ""
-                        arg_str = raw_arg if isinstance(raw_arg, str) else json.dumps(raw_arg)
-                        if not belongs_to_repo and (
-                            str(catalog.repo_root) in arg_str
-                            or f"/{catalog.repo_name}/" in arg_str
-                        ):
+                        raw_arg = payload.get("input")
+                        if raw_arg is None:
+                            raw_arg = payload.get("arguments")
+                        arg_str, arg_dict = _parse_codex_tool_arg(raw_arg)
+
+                        if not belongs_to_repo and _text_references_repo(arg_str, catalog):
                             belongs_to_repo = True
-                        read_assets |= extract_assets_from_path_text(arg_str, catalog)
+
+                        if tname in CODEX_SUBAGENT_TOOLS:
+                            used_subagent = True
+                            mentioned_assets |= mention_matcher.find_all(arg_str)
+                        elif tname in CODEX_READ_TOOLS:
+                            target = ""
+                            if arg_dict:
+                                target = str(
+                                    arg_dict.get("path")
+                                    or arg_dict.get("file_path")
+                                    or arg_dict.get("filePath")
+                                    or ""
+                                )
+                            else:
+                                target = arg_str
+                            read_assets |= extract_assets_from_path_text(target, catalog)
+                        elif tname in CODEX_SHELL_TOOLS:
+                            cmd = ""
+                            if arg_dict:
+                                cmd = str(
+                                    arg_dict.get("cmd")
+                                    or arg_dict.get("command")
+                                    or arg_dict.get("script")
+                                    or ""
+                                )
+                            else:
+                                cmd = arg_str
+                            read_assets |= extract_assets_from_shell_command(cmd, catalog)
+                        # Write/edit/patch/other tools intentionally do NOT count as read_assets
+
                     elif ptype == "message":
                         role = payload.get("role")
                         if role in ("user", "assistant"):
-                            msg_text = _extract_codex_message_text(payload)
-                            mentioned_assets |= extract_mentions_from_text(
-                                msg_text, mention_patterns
-                            )
+                            msg_text = _extract_codex_message_text(payload, role)
+                            mentioned_assets |= mention_matcher.find_all(msg_text)
 
         if not belongs_to_repo:
             continue
-        if since_iso and first_ts and first_ts < since_iso:
+        if not passes_since_filter(first_ts, since_dt):
             continue
 
         records.append(
@@ -544,23 +721,22 @@ def default_opencode_db() -> Path:
 
 def collect_opencode(
     catalog: RepoCatalog,
-    mention_patterns: list[tuple[str, str, re.Pattern[str]]],
+    mention_matcher: MentionMatcher,
     host_id: str,
     db_path: Path,
-    since_iso: str | None,
+    since_dt: datetime | None,
 ) -> list[SessionRecord]:
     records: list[SessionRecord] = []
     if not db_path.is_file():
         return records
 
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return records
+    quoted_path = urllib.parse.quote(str(db_path.resolve()), safe="/:")
+    uri = f"file:{quoted_path}?mode=ro"
+    conn: sqlite3.Connection | None = None
 
     try:
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
         cur = conn.cursor()
-        # Narrow to sessions whose directory matches this repo first (fast indexed/filtered query)
         rows = cur.execute(
             "SELECT id, directory, parent_id, time_created FROM session "
             "WHERE directory = ? OR directory LIKE ? OR directory LIKE ?",
@@ -576,7 +752,7 @@ def collect_opencode(
             if not path_matches_repo(directory, catalog):
                 continue
             ts = iso_from_epoch_ms(time_created)
-            if since_iso and ts and ts < since_iso:
+            if not passes_since_filter(ts, since_dt):
                 continue
             matched_sessions[sid] = SessionRecord(
                 host_id=host_id,
@@ -589,53 +765,68 @@ def collect_opencode(
         if not matched_sessions:
             return records
 
-        # Fetch parts in batches to avoid SQLite parameter limits
+        # Extract only needed JSON fields in SQLite so large state.output blobs are not loaded into Python
         sids = list(matched_sessions.keys())
         batch_size = 200
         for i in range(0, len(sids), batch_size):
             batch = sids[i : i + batch_size]
             placeholders = ",".join("?" for _ in batch)
-            q = f"SELECT session_id, data FROM part WHERE session_id IN ({placeholders})"
-            for sid, raw_data in cur.execute(q, batch):
+            q = (
+                "SELECT session_id, "
+                "json_extract(data, '$.type'), "
+                "json_extract(data, '$.tool'), "
+                "json_extract(data, '$.state.input'), "
+                "json_extract(data, '$.text') "
+                f"FROM part WHERE session_id IN ({placeholders}) "
+                "AND json_extract(data, '$.type') IN ('tool', 'text')"
+            )
+            for sid, ptype, tool_name, raw_input, text_val in cur.execute(q, batch):
                 rec = matched_sessions.get(sid)
-                if rec is None or not raw_data:
-                    continue
-                try:
-                    part = json.loads(raw_data)
-                except json.JSONDecodeError:
+                if rec is None:
                     continue
 
-                ptype = part.get("type")
                 if ptype == "tool":
-                    tool_name = str(part.get("tool") or "")
-                    state = part.get("state") or {}
-                    tool_input = state.get("input") if isinstance(state, dict) else {}
-                    if not isinstance(tool_input, dict):
-                        tool_input = {}
+                    tname = str(tool_name or "")
+                    tool_input: dict = {}
+                    if isinstance(raw_input, str) and raw_input:
+                        try:
+                            parsed = json.loads(raw_input)
+                            if isinstance(parsed, dict):
+                                tool_input = parsed
+                        except json.JSONDecodeError:
+                            tool_input = {}
+                    elif isinstance(raw_input, dict):
+                        tool_input = raw_input
 
-                    if tool_name in ("task", "subagent"):
+                    if tname in OPENCODE_SUBAGENT_TOOLS:
                         rec.used_subagent = True
-
-                    if tool_name == "skill":
+                        prompt_str = str(
+                            tool_input.get("prompt") or tool_input.get("description") or ""
+                        )
+                        rec.mentioned_assets |= mention_matcher.find_all(prompt_str)
+                    elif tname == "skill":
                         sname = str(tool_input.get("name") or "").strip()
-                        if sname and (not catalog.skills or sname in catalog.skills):
+                        if sname in catalog.skills:
                             rec.read_assets.add(("skill", sname))
-                    elif tool_name in ("read", "view", "read_file"):
+                    elif tname in OPENCODE_READ_TOOLS:
                         fpath = str(tool_input.get("filePath") or tool_input.get("path") or "")
                         rec.read_assets |= extract_assets_from_path_text(fpath, catalog)
-                    elif tool_name in ("bash", "shell", "exec"):
+                    elif tname in OPENCODE_SHELL_TOOLS:
                         cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
-                        rec.read_assets |= extract_assets_from_path_text(cmd, catalog)
-                elif ptype == "text":
-                    txt = part.get("text")
-                    if isinstance(txt, str):
-                        rec.mentioned_assets |= extract_mentions_from_text(
-                            txt, mention_patterns
-                        )
+                        rec.read_assets |= extract_assets_from_shell_command(cmd, catalog)
+                elif ptype == "text" and isinstance(text_val, str):
+                    rec.mentioned_assets |= mention_matcher.find_all(text_val)
 
         records = sorted(matched_sessions.values(), key=lambda r: (r.ts, r.session_id))
+    except sqlite3.Error as exc:
+        print(
+            f"[agent-usage-stats] warning: failed reading opencode db {db_path}: {exc}",
+            file=sys.stderr,
+        )
+        return []
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
     return records
 
@@ -645,48 +836,110 @@ def collect_opencode(
 # ---------------------------------------------------------------------------
 
 
-def write_host_outputs(out_root: Path, host_id: str, records: list[SessionRecord], catalog: RepoCatalog) -> Path:
-    host_dir = out_root / host_id
+def deduplicate_records(records: list[SessionRecord]) -> list[SessionRecord]:
+    merged: dict[tuple[str, str, str], SessionRecord] = {}
+    for rec in records:
+        key = (rec.host_id, rec.client, rec.session_id)
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = SessionRecord(
+                host_id=rec.host_id,
+                client=rec.client,
+                session_id=rec.session_id,
+                ts=rec.ts,
+                is_subagent=rec.is_subagent,
+                used_subagent=rec.used_subagent,
+                read_assets=set(rec.read_assets),
+                mentioned_assets=set(rec.mentioned_assets),
+            )
+        else:
+            if not existing.ts or (rec.ts and rec.ts < existing.ts):
+                existing.ts = rec.ts
+            existing.is_subagent = existing.is_subagent or rec.is_subagent
+            existing.used_subagent = existing.used_subagent or rec.used_subagent
+            existing.read_assets |= rec.read_assets
+            existing.mentioned_assets |= rec.mentioned_assets
+    return sorted(merged.values(), key=lambda r: (r.ts, r.client, r.session_id))
+
+
+def write_host_outputs(
+    out_root: Path, host_id: str, records: list[SessionRecord], catalog: RepoCatalog
+) -> Path:
+    safe_host = sanitize_host_id(host_id)
+    out_root_resolved = out_root.resolve()
+    host_dir = (out_root_resolved / safe_host).resolve()
+    if host_dir.parent != out_root_resolved:
+        raise ValueError(f"Unsafe host output directory: {host_dir}")
+
     host_dir.mkdir(parents=True, exist_ok=True)
+    deduped = deduplicate_records(records)
 
     sessions_path = host_dir / "sessions.jsonl"
     events_path = host_dir / "events.jsonl"
     report_path = host_dir / "report.md"
 
     with sessions_path.open("w", encoding="utf-8") as sfh:
-        for rec in records:
+        for rec in deduped:
             sfh.write(json.dumps(rec.to_session_dict(), ensure_ascii=False) + "\n")
 
     with events_path.open("w", encoding="utf-8") as efh:
-        for rec in records:
+        for rec in deduped:
             for ev in rec.to_events():
                 efh.write(json.dumps(ev, ensure_ascii=False) + "\n")
 
-    report_md = render_report([rec.to_session_dict() for rec in records], catalog)
+    report_md = render_report([rec.to_session_dict() for rec in deduped], catalog)
     report_path.write_text(report_md, encoding="utf-8")
     return host_dir
 
 
 def load_sessions_from_dir(path: Path) -> list[dict]:
-    sessions: list[dict] = []
-    if (path / "sessions.jsonl").is_file():
-        files = [path / "sessions.jsonl"]
-    else:
-        files = sorted(path.glob("*/sessions.jsonl"))
+    files: list[Path] = []
+    top_file = path / "sessions.jsonl"
+    sub_files = sorted(path.glob("*/sessions.jsonl"))
 
+    if top_file.is_file():
+        files.append(top_file)
+    if sub_files:
+        if top_file.is_file():
+            print(
+                f"[agent-usage-stats] warning: both {top_file} and host subdirectories exist; merging all",
+                file=sys.stderr,
+            )
+        files.extend(sub_files)
+
+    sessions: list[dict] = []
     seen: set[tuple[str, str, str]] = set()
+    corrupt_lines = 0
+
     for fpath in files:
-        with fpath.open("r", encoding="utf-8") as fh:
+        with fpath.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
                     continue
-                obj = json.loads(line)
-                key = (obj.get("host_id", ""), obj.get("client", ""), obj.get("session_id", ""))
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    corrupt_lines += 1
+                    continue
+                if not isinstance(obj, dict):
+                    corrupt_lines += 1
+                    continue
+                key = (
+                    str(obj.get("host_id") or ""),
+                    str(obj.get("client") or ""),
+                    str(obj.get("session_id") or ""),
+                )
                 if key in seen:
                     continue
                 seen.add(key)
                 sessions.append(obj)
+
+    if corrupt_lines:
+        print(
+            f"[agent-usage-stats] warning: skipped {corrupt_lines} malformed line(s) while loading {path}",
+            file=sys.stderr,
+        )
     return sessions
 
 
@@ -698,24 +951,31 @@ def _pct(num: int, den: int) -> str:
 
 def render_report(sessions: list[dict], catalog: RepoCatalog) -> str:
     total_sessions = len(sessions)
-    hosts = sorted({s.get("host_id", "unknown") for s in sessions})
+    subagent_sessions = sum(1 for s in sessions if s.get("is_subagent"))
+    hosts = sorted({str(s.get("host_id") or "unknown") for s in sessions})
 
     by_client: dict[str, list[dict]] = defaultdict(list)
     by_host: dict[str, list[dict]] = defaultdict(list)
     for s in sessions:
-        by_client[s.get("client", "unknown")].append(s)
-        by_host[s.get("host_id", "unknown")].append(s)
+        by_client[str(s.get("client") or "unknown")].append(s)
+        by_host[str(s.get("host_id") or "unknown")].append(s)
 
-    # Asset counters: asset_key ("skill:name") -> stats
-    read_sessions: dict[str, int] = Counter()
-    mention_only_sessions: dict[str, int] = Counter()
+    read_sessions: Counter[str] = Counter()
+    mention_only_sessions: Counter[str] = Counter()
     read_by_client: dict[str, Counter[str]] = defaultdict(Counter)
 
     sessions_with_any_read = 0
     sessions_with_subagent = 0
 
+    known_keys = (
+        {f"skill:{n}" for n in catalog.skills}
+        | {f"rule:{n}" for n in catalog.rules}
+        | {f"workflow:{n}" for n in catalog.workflows}
+    )
+    archived_keys: set[str] = set()
+
     for s in sessions:
-        client = s.get("client", "unknown")
+        client = str(s.get("client") or "unknown")
         reads = s.get("read_assets") or []
         mentions = s.get("mentioned_assets") or []
         if reads:
@@ -725,6 +985,8 @@ def render_report(sessions: list[dict], catalog: RepoCatalog) -> str:
         for asset in reads:
             read_sessions[asset] += 1
             read_by_client[asset][client] += 1
+            if asset not in known_keys:
+                archived_keys.add(asset)
         for asset in mentions:
             mention_only_sessions[asset] += 1
 
@@ -735,11 +997,11 @@ def render_report(sessions: list[dict], catalog: RepoCatalog) -> str:
         f"- 生成时间: `{now_str}`",
         f"- 覆盖主机 ({len(hosts)}): {', '.join(f'`{h}`' for h in hosts) if hosts else '无'}",
         f"- 仓库资产规模: **{len(catalog.skills)}** skills, **{len(catalog.rules)}** rules, **{len(catalog.workflows)}** workflows",
-        f"- 统计会话总数: **{total_sessions}**（其中有显式读取资产: **{sessions_with_any_read}** / {_pct(sessions_with_any_read, total_sessions)}；调用 Subagent: **{sessions_with_subagent}** / {_pct(sessions_with_subagent, total_sessions)}）",
+        f"- 统计会话总数: **{total_sessions}**（主会话: **{total_sessions - subagent_sessions}**，子会话: **{subagent_sessions}**；含显式读取资产: **{sessions_with_any_read}** / {_pct(sessions_with_any_read, total_sessions)}；发起 Subagent: **{sessions_with_subagent}** / {_pct(sessions_with_subagent, total_sessions)}）",
         "",
         "## 1. 按 Agent 端分布",
         "",
-        "| Agent 端 | 会话数 | 含资产读取会话 | 读取覆盖率 | Subagent 调用会话 |",
+        "| Agent 端 | 会话数 | 含资产读取会话 | 读取覆盖率 | 发起 Subagent 会话 |",
         "| --- | ---: | ---: | ---: | ---: |",
     ]
 
@@ -803,13 +1065,8 @@ def render_report(sessions: list[dict], catalog: RepoCatalog) -> str:
     _render_asset_table(f"{sec_offset + 1}. Rules 命中排行", "rule", catalog.rules)
     _render_asset_table(f"{sec_offset + 2}. Workflows 命中排行", "workflow", catalog.workflows)
 
-    # Zero-hit section for pruning
-    zero_skills = sorted(
-        n for n in catalog.skills if read_sessions.get(f"skill:{n}", 0) == 0
-    )
-    zero_rules = sorted(
-        n for n in catalog.rules if read_sessions.get(f"rule:{n}", 0) == 0
-    )
+    zero_skills = sorted(n for n in catalog.skills if read_sessions.get(f"skill:{n}", 0) == 0)
+    zero_rules = sorted(n for n in catalog.rules if read_sessions.get(f"rule:{n}", 0) == 0)
     zero_workflows = sorted(
         n for n in catalog.workflows if read_sessions.get(f"workflow:{n}", 0) == 0
     )
@@ -844,32 +1101,50 @@ def render_report(sessions: list[dict], catalog: RepoCatalog) -> str:
         f"- **Workflows 零读取 ({len(zero_workflows)} / {len(catalog.workflows)})**: "
         + (", ".join(f"`{x}`" for x in zero_workflows) if zero_workflows else "无")
     )
+    if archived_keys:
+        lines.append(
+            f"- **历史/已移出当前目录资产 ({len(archived_keys)})**: "
+            + ", ".join(f"`{k}` ({read_sessions[k]})" for k in sorted(archived_keys))
+        )
     lines.append("")
     return "\n".join(lines)
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Analyze skills/rules/workflows hit rates across codex, antigravity, and opencode."
+        description=(
+            "Analyze skills/rules/workflows hit rates across codex, antigravity, and opencode. "
+            "Prefer an anonymous alias via --host / AGENT_STATS_HOST when sharing stats across hosts."
+        )
     )
     sub = p.add_subparsers(dest="command", required=True)
 
     c = sub.add_parser("collect", help="Collect local logs for this host into <out-dir>/<host-id>/")
     c.add_argument("--repo", default=".", help="Path to git repository root (default: .)")
-    c.add_argument("--host", default=None, help="Host ID override (default: AGENT_STATS_HOST or hostname)")
+    c.add_argument(
+        "--host",
+        default=None,
+        help="Host ID override (default: AGENT_STATS_HOST or hostname; use anonymous alias if sharing)",
+    )
     c.add_argument(
         "--out-dir",
         default="tmp/agent-stats",
-        help="Root output directory; per-host data goes to <out-dir>/<host-id>/ (default: tmp/agent-stats)",
+        help="Root output directory (relative to --repo if relative; default: tmp/agent-stats)",
     )
     c.add_argument(
         "--clients",
         default="codex,antigravity,opencode",
-        help="Comma-separated clients to scan (default: codex,antigravity,opencode)",
+        help="Comma-separated clients to scan: codex,antigravity,opencode",
     )
-    c.add_argument("--since", default=None, help="Filter sessions on or after YYYY-MM-DD or ISO-8601 UTC")
+    c.add_argument(
+        "--since",
+        default=None,
+        help="Filter sessions on or after YYYY-MM-DD or ISO-8601 timestamp (UTC)",
+    )
     c.add_argument("--codex-dir", default=None, help="Override ~/.codex/sessions")
-    c.add_argument("--antigravity-dir", action="append", default=None, help="Override/add Antigravity brain dir")
+    c.add_argument(
+        "--antigravity-dir", action="append", default=None, help="Override/add Antigravity brain dir"
+    )
     c.add_argument("--opencode-db", default=None, help="Override ~/.local/share/opencode/opencode.db")
     c.add_argument("--print-report", action="store_true", help="Print Markdown report to stdout")
 
@@ -878,9 +1153,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--in-dir",
         default="tmp/agent-stats",
-        help="Host directory or parent directory containing multiple <host-id>/ folders",
+        help="Host dir or parent dir containing <host-id>/ folders (relative to --repo if relative)",
     )
-    r.add_argument("--out", default=None, help="Optional output Markdown file path")
+    r.add_argument(
+        "--out",
+        default=None,
+        help="Optional output Markdown file path (relative to current working directory if relative)",
+    )
     return p
 
 
@@ -888,35 +1167,55 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     repo_root = Path(args.repo).resolve()
     catalog = discover_catalog(repo_root)
+    if catalog.is_empty():
+        print(
+            f"[agent-usage-stats] warning: no skills/rules/workflows found under {repo_root / '.agents'}",
+            file=sys.stderr,
+        )
 
     if args.command == "collect":
-        host_id = sanitize_host_id(args.host) if args.host else default_host_id()
         clients = [x.strip() for x in args.clients.split(",") if x.strip()]
-        since_iso = parse_since(args.since)
-        mention_patterns = build_mention_patterns(catalog)
+        unknown_clients = [c for c in clients if c not in CLIENTS]
+        if not clients or unknown_clients:
+            print(
+                f"[agent-usage-stats] error: unknown client(s): {', '.join(unknown_clients) or '(empty)'} "
+                f"(valid: {', '.join(CLIENTS)})",
+                file=sys.stderr,
+            )
+            return 2
+
+        try:
+            since_dt = parse_since(args.since)
+        except ValueError as exc:
+            print(f"[agent-usage-stats] error: {exc}", file=sys.stderr)
+            return 2
+
+        host_id = sanitize_host_id(args.host) if args.host else default_host_id()
+        mention_matcher = build_mention_matcher(catalog)
 
         records: list[SessionRecord] = []
         if "codex" in clients:
             cdir = Path(args.codex_dir).expanduser() if args.codex_dir else default_codex_dir()
-            records.extend(collect_codex(catalog, mention_patterns, host_id, cdir, since_iso))
+            records.extend(collect_codex(catalog, mention_matcher, host_id, cdir, since_dt))
         if "antigravity" in clients:
             ag_dirs = (
                 [Path(d).expanduser() for d in args.antigravity_dir]
                 if args.antigravity_dir
                 else default_antigravity_dirs()
             )
-            records.extend(collect_antigravity(catalog, mention_patterns, host_id, ag_dirs, since_iso))
+            records.extend(collect_antigravity(catalog, mention_matcher, host_id, ag_dirs, since_dt))
         if "opencode" in clients:
             oc_db = Path(args.opencode_db).expanduser() if args.opencode_db else default_opencode_db()
-            records.extend(collect_opencode(catalog, mention_patterns, host_id, oc_db, since_iso))
+            records.extend(collect_opencode(catalog, mention_matcher, host_id, oc_db, since_dt))
 
         out_root = Path(args.out_dir)
         if not out_root.is_absolute():
             out_root = repo_root / out_root
         host_dir = write_host_outputs(out_root, host_id, records, catalog)
+        deduped_count = len(deduplicate_records(records))
 
         print(
-            f"[agent-usage-stats] host={host_id} sessions={len(records)} "
+            f"[agent-usage-stats] host={host_id} sessions={deduped_count} "
             f"written={host_dir}"
         )
         if args.print_report:
@@ -928,13 +1227,22 @@ def main(argv: list[str] | None = None) -> int:
         in_dir = Path(args.in_dir)
         if not in_dir.is_absolute():
             in_dir = repo_root / in_dir
+        if not in_dir.exists():
+            print(
+                f"[agent-usage-stats] error: input directory does not exist: {in_dir}",
+                file=sys.stderr,
+            )
+            return 2
+
         sessions = load_sessions_from_dir(in_dir)
         md = render_report(sessions, catalog)
         if args.out:
             out_path = Path(args.out)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(md, encoding="utf-8")
-            print(f"[agent-usage-stats] merged report written to {out_path} ({len(sessions)} sessions)")
+            print(
+                f"[agent-usage-stats] merged report written to {out_path} ({len(sessions)} sessions)"
+            )
         else:
             print(md)
         return 0
