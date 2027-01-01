@@ -1,0 +1,107 @@
+{
+  "name": "FamilyUp",
+  "repo": "cumbersun/familyup",
+  "base_branch": "main",
+  "workspace_id_env": "FAMILYUP_MULTICA_WORKSPACE_ID",
+  "project_title": "familyup",
+  "agents": {
+    "worker": "FamilyUp Worker",
+    "verifier": "FamilyUp Verifier",
+    "dispatcher": "FamilyUp Dispatcher"
+  },
+  "concurrency": {
+    "worker_max": 1,
+    "verifier_max": 1,
+    "daemon_max": 3
+  },
+  "trusted_authors": {
+    "plan_spec_owners": ["cumbersun"],
+    "uat_owners": ["cumbersun"],
+    "verifier_github_logins": ["cumbersun", "familyup-bot"]
+  },
+  "labels": {
+    "stages": [
+      "task-todo",
+      "task-agent-doing",
+      "task-reviewing",
+      "task-blocked",
+      "task-failed"
+    ],
+    "milestone": "wbs-done",
+    "protected": ["release-gate", "epic"],
+    "legacy": "legacy-direct-main",
+    "human_merge_override": "require-human-merge",
+    "priority_human_merge": "priority-human-merge"
+  },
+  "ci": {
+    "required_gate_check": "pr-gate",
+    "require_all_green": true
+  },
+  "migrations_dir": "apps/backend/cmd/migrate/migrations",
+  "shared_locks": [
+    "apps/backend/cmd/migrate/migrations",
+    "apps/backend/cmd/api/main.go",
+    "apps/backend/cmd/worker/main.go",
+    "apps/backend/internal/family/http.go",
+    "apps/backend/internal/family/source.go",
+    "apps/backend/internal/family/governance.go",
+    "apps/backend/internal/family/advisor.go",
+    "apps/backend/go.mod",
+    "apps/backend/go.sum",
+    "package.json",
+    "package-lock.json",
+    "eslint.config.mjs",
+    "tsconfig.json",
+    "apps/mobile/package.json",
+    "apps/mobile/package-lock.json",
+    "apps/mobile/app.json",
+    "apps/mobile/tsconfig.json",
+    "apps/mobile/App.tsx",
+    "apps/mobile/appearance.tsx",
+    "apps/mobile/auth.ts",
+    "apps/mobile/AdvisorScreen.tsx",
+    "apps/mobile/DiaryScreen.tsx",
+    "apps/mobile/CognitionScreen.tsx",
+    "apps/mobile/ProfileForm.tsx",
+    "knowledge/science/manifest.json",
+    "apps/backend/internal/knowledge/runtime",
+    "evals/datasets/v1.0.0.json",
+    "evals/RESULTS.md",
+    ".github/workflows",
+    "docs/WBS.md",
+    "docs/VALIDATION.md"
+  ],
+  "human_approval_paths": [
+    "apps/backend/internal/auth/**",
+    "apps/backend/internal/llm/**",
+    "apps/backend/internal/stt/**",
+    "apps/backend/internal/knowledge/**",
+    "apps/backend/internal/family/*.go",
+    "apps/backend/cmd/api/main.go",
+    "apps/backend/cmd/worker/main.go",
+    "apps/backend/cmd/migrate/**",
+    "apps/backend/cmd/replay-deletions/**",
+    "knowledge/**",
+    "evals/**",
+    "deploy/**",
+    ".github/workflows/**",
+    "eslint.config.mjs",
+    "tooling/guardrails.test.cjs",
+    "docs/automation/**",
+    "docs/VALIDATION.md",
+    "docs/G1-DECISION.md",
+    "docs/validation/**"
+  ],
+  "human_approval_exclude": [
+    "**/*_test.go"
+  ],
+  "mobile_ui_wip": {
+    "globs": ["apps/mobile/**/*.tsx"],
+    "max_unverified_issues": 2
+  },
+  "state_prefix": "familyup",
+  "lark": {
+    "prefix": "[FamilyUp]",
+    "env_file": "~/.config/familyup/lark-notify.env"
+  }
+}
