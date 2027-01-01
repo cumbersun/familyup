@@ -355,6 +355,62 @@ def extract_assets_from_shell_command(cmd_text: str, catalog: RepoCatalog) -> se
     return hits
 
 
+_GIT_WORKTREE_MATCH_CACHE: dict[tuple[str, str], bool] = {}
+_MULTICA_WORKTREE_SEG_RE = re.compile(r"(/(?:[^/\s\"']*/)*\.worktrees/\.repos/[0-9a-fA-F-]+(?:/[^/\s\"']+)*)")
+
+
+def _git_dir_belongs_to_repo(candidate: Path, catalog: RepoCatalog) -> bool:
+    """Resolve git worktree .git pointer or origin remote to support MultiCA UUID worktrees."""
+    cache_key = (str(candidate), str(catalog.repo_root))
+    if cache_key in _GIT_WORKTREE_MATCH_CACHE:
+        return _GIT_WORKTREE_MATCH_CACHE[cache_key]
+
+    matched = False
+    cur = candidate
+    # Walk up at most 6 levels to locate a .git file or directory
+    for _ in range(7):
+        dot_git = cur / ".git"
+        if dot_git.exists():
+            try:
+                if dot_git.is_file():
+                    raw = dot_git.read_text(encoding="utf-8", errors="ignore")
+                    m = re.search(r"gitdir:\s*(.+)", raw)
+                    if m:
+                        gitdir = Path(m.group(1).strip())
+                        if not gitdir.is_absolute():
+                            gitdir = (cur / gitdir).resolve()
+                        commondir_file = gitdir / "commondir"
+                        if commondir_file.is_file():
+                            common = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+                            if common.parent == catalog.repo_root or common.parent.name == catalog.repo_name:
+                                matched = True
+                                break
+                        cfg = gitdir / "config"
+                        if not cfg.is_file() and commondir_file.is_file():
+                            cfg = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve() / "config"
+                        if cfg.is_file():
+                            cfg_text = cfg.read_text(encoding="utf-8", errors="ignore")
+                            if re.search(rf"[:/]{re.escape(catalog.repo_name)}(?:\.git)?\s*$", cfg_text, re.M):
+                                matched = True
+                                break
+                elif dot_git.is_dir():
+                    cfg = dot_git / "config"
+                    if cfg.is_file():
+                        cfg_text = cfg.read_text(encoding="utf-8", errors="ignore")
+                        if re.search(rf"[:/]{re.escape(catalog.repo_name)}(?:\.git)?\s*$", cfg_text, re.M):
+                            matched = True
+                            break
+            except OSError:
+                pass
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    _GIT_WORKTREE_MATCH_CACHE[cache_key] = matched
+    return matched
+
+
 def path_matches_repo(path_str: str | None, catalog: RepoCatalog) -> bool:
     if not path_str:
         return False
@@ -364,7 +420,13 @@ def path_matches_repo(path_str: str | None, catalog: RepoCatalog) -> bool:
         return True
     # Allow matching a clone/worktree on the same host whose terminal directory is repo_name,
     # without matching unrelated repos under a parent directory/user named repo_name.
-    return Path(norm).name == catalog.repo_name
+    if Path(norm).name == catalog.repo_name:
+        return True
+    # Support MultiCA UUID worktrees (e.g. .worktrees/.repos/<uuid>/...) via git commondir / remote
+    p = Path(norm)
+    if p.exists():
+        return _git_dir_belongs_to_repo(p if p.is_dir() else p.parent, catalog)
+    return False
 
 
 def unquote_if_json_str(value: object) -> str:
@@ -395,6 +457,17 @@ def default_antigravity_dirs() -> list[Path]:
     return [p for p in candidates if p.is_dir()]
 
 
+def _nearest_existing_dir(path: Path) -> Path | None:
+    cur = path
+    for _ in range(8):
+        if cur.exists():
+            return cur if cur.is_dir() else cur.parent
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
 def _text_references_repo(text: str, catalog: RepoCatalog) -> bool:
     if not text:
         return False
@@ -404,6 +477,11 @@ def _text_references_repo(text: str, catalog: RepoCatalog) -> bool:
     # Match /<repo_name>/ only when not preceded by /home or /Users as a username segment
     if re.search(rf"(?<!/home)(?<!/Users)/{re.escape(catalog.repo_name)}(?:/|\b)", text):
         return True
+    # Match MultiCA UUID worktree paths whose git metadata points to this repo
+    for m in _MULTICA_WORKTREE_SEG_RE.finditer(text):
+        existing = _nearest_existing_dir(Path(m.group(1)))
+        if existing is not None and _git_dir_belongs_to_repo(existing, catalog):
+            return True
     return False
 
 

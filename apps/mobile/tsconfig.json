@@ -3,5 +3,6 @@
   "compilerOptions": {
     "strict": true
   },
-  "include": ["App.tsx", "health.ts"]
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["node_modules", "dist", ".expo"]
 }

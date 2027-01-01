@@ -2,7 +2,7 @@
   "name": "familyup",
   "version": "1.0.0",
   "scripts": {
-    "test": "node --test tooling/guardrails.test.cjs",
+    "test": "node --test tooling/guardrails.test.cjs tooling/mobile-client.test.cjs",
     "lint": "eslint --config eslint.config.mjs .",
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm run typecheck --prefix apps/mobile && npm run lint && npm test && npm run export --prefix apps/mobile",

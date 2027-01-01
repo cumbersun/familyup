@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        请用虚构家庭数据，移除个人信息和密钥。提交后由 `familyup-issue`（Clarify 阶段）核对范围、依赖和验收。
-        当前必需场景经验证 Subagent 通过并推送后，Issue 进入 `task-reviewing`。
+        请仅用虚构家庭数据，严禁包含个人信息与密钥（本仓为公开仓）。本模板默认不贴 `task-todo`。
+        提交后请用只读 Skill `familyup-plan-issue` 完成澄清与基线预检并发布 `PLAN_SPEC` 评论；维护者确认后贴 `task-todo` 进入 MultiCA 自动化（或本地用 `familyup-issue` 实施）。
   - type: input
     id: wbs
     attributes:
       label: 迭代与 WBS
-      description: 例如 sp001 / WBS 1.2。未分解的需求可填「待规划」。
+      description: 例如 sp002 / WBS 5.4。未分解的需求可填「待规划」。
     validations:
       required: true
   - type: textarea
@@ -25,19 +25,19 @@ body:
     id: scope
     attributes:
       label: 范围与入口
-      description: 说明希望改动的模块、正常入口和排除项。跨端 API、迁移或 CI 等共享文件请单独注明。
-      placeholder: 允许改动路径、共享契约及调用方、排除项。未知内容留到开工澄清。
+      description: 说明希望改动的模块、入口与排除项。如涉及跨端 API（需 Expand-Contract 兼容）、SQL 迁移（apps/backend/cmd/migrate/migrations）或 CI/护栏请单独注明。
+      placeholder: 允许改动路径、跨端兼容要求、排除项（精确 SHARED_LOCKS 将在 PLAN_SPEC 阶段确认）。
   - type: textarea
     id: dependencies
     attributes:
       label: 直接前置与验证环境
-      description: 引用前置 Issue 编号，说明需要代码合入还是具体场景通过。注明设备、数据库、虚构夹具及可用替身。
+      description: 引用前置 Issue 编号，说明需要代码合入（merged）还是真机验收通过（accepted）。
       placeholder: 前置 Issue、所需能力、实际环境、允许模拟的依赖。
   - type: textarea
     id: acceptance
     attributes:
       label: 验收场景与可见出口
-      description: 为每项写明前置、操作或命令、预期现象。按需覆盖正常、异常及家庭隔离等关键边界。
+      description: 逐条写明前置、操作或命令、预期现象（覆盖正常、异常及家庭隔离边界；注明是否需手机 Expo Go 实测）。
       placeholder: |
         AC1 前置：
         操作或命令：
@@ -48,4 +48,4 @@ body:
     id: evidence
     attributes:
       label: 验证入口与证据
-      description: 指定 Subagent 可执行的命令或设备步骤，以及需记录到 Issue 的脱敏输出。若已有约定的用户复核，请注明范围。
+      description: 指定自动化命令或真机手验步骤，以及期望留存的脱敏证据。

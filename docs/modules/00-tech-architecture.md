@@ -7,7 +7,7 @@
 | 维度 | 当前实现基线 | 关键决策 / 约束 |
 |---|---|---|
 | 后端服务 | Go 1.25 + go-zero `rest`（`cmd/api`）+ 同库后台 Worker（`cmd/worker`） | [TD-002](../RFC.md#1-技术决策)：模块化单体 + 同代码库 Worker |
-| 数据存储与队列 | PostgreSQL 16（20 个 SQL 迁移，schema `familyup`），`FOR UPDATE SKIP LOCKED` 队列 | [TD-004](../RFC.md#1-技术决策)：事务内入队，无需 Redis/Kafka |
+| 数据存储与队列 | PostgreSQL 16（SQL 迁移见 `apps/backend/cmd/migrate/migrations/`，schema `familyup`），`FOR UPDATE SKIP LOCKED` 队列 | [TD-004](../RFC.md#1-技术决策)：事务内入队，无需 Redis/Kafka |
 | 客户端 | React Native + Expo SDK 56 + TypeScript + React Compiler（`apps/mobile`） | 3 个主 Tab：顾问、日记、我的；无密钥下发 |
 | 模型与语音 | 服务端适配器：`internal/llm`（NVIDIA NIM OpenAI 兼容）、`internal/stt`（OpenAI 兼容） | 已移除 mock/simulated 路径；未配置时返回 `feature_coming_soon` |
 | 科学知识 | 只读版本化 Markdown + 内置检索工具（`internal/knowledge`） | [TD-001 / TD-005](../RFC.md#1-技术决策)：无向量库，Agent 自主搜索阅读 |
@@ -59,7 +59,7 @@ flowchart LR
 |---|---|---|
 | API 入口 | `apps/backend/cmd/api/main.go` | 装配路由、PostgreSQL 连接池、环境变量驱动的 LLM/STT Provider |
 | Worker 入口 | `apps/backend/cmd/worker/main.go` | 短租约轮询消费 `jobs` 表（事件提取、日记分析、认知整理、删除清理）及分钟级认知调度 |
-| 迁移与运维 CLI | `apps/backend/cmd/migrate/`, `cmd/llmprobe/`, `cmd/replay-deletions/` | 数据库迁移（00001–00020）、LLM 脱敏探测、恢复演练删除账本重放 |
+| 迁移与运维 CLI | `apps/backend/cmd/migrate/`, `cmd/llmprobe/`, `cmd/replay-deletions/` | 数据库迁移（`00001` 起顺序演进）、LLM 脱敏探测、恢复演练删除账本重放 |
 | 认证模块 | `apps/backend/internal/auth/auth.go` | 注册/登录/24h 会话/登出/高敏操作二次鉴权（`WithReauthenticatedIdentity`） |
 | 家庭领域层 | `apps/backend/internal/family/*.go` | 资料授权、原文版本、顾问、日记、事件、认知、纠错、安全分流、科学检索、治理、队列与失效 |
 | 外部适配层 | `apps/backend/internal/llm/`, `internal/stt/`, `internal/knowledge/` | 模型适配器、语音转写适配器、嵌入式只读科学知识库工具 |
@@ -116,6 +116,7 @@ flowchart LR
 | `00018` | `profiles` 年龄精度字段（周岁/估计/出生年月） | 01 账号资料 |
 | `00019` | `advisor_attempts.request_key` 回复幂等与取消 | 02 教育顾问 |
 | `00020` | `conversations.title` / `source_revisions.title` 可选标题 | 02/03 |
+| `00021` | `profiles` 身份称呼与关系字段（`child_nickname`、`parent_name`、`parent_relation`） | 01 账号资料 |
 
 ### 标准验证入口
 - 前端与护栏：`npm run verify`（`tsc` + `eslint` + `guardrails.test.cjs` + Android/iOS `expo export`）

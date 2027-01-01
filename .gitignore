@@ -11,11 +11,15 @@ dist/
 coverage.*
 
 # Node
-node_modules/
+node_modules
 .next/
 .vite/
 coverage/
 *.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
 
 # Logs and local runtime files
 *.log

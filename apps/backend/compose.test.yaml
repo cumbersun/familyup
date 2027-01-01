@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    mem_limit: 512m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+    environment:
+      POSTGRES_DB: familyup
+      POSTGRES_USER: familyup
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a local PostgreSQL password}
+    ports:
+      - "127.0.0.1:${FAMILYUP_DB_PORT:-0}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:rw,size=256m
+    labels:
+      familyup.ephemeral: "true"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "familyup", "-d", "familyup"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
