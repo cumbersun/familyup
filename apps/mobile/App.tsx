@@ -15,6 +15,7 @@ import { CognitionScreen } from './CognitionScreen';
 import { GrowthScreen } from './GrowthScreen';
 import { PlansScreen } from './PlansScreen';
 import { CompanionScreen } from './CompanionScreen';
+import { FamilyCollabScreen } from './FamilyCollabScreen';
 import { deleteAccount, revokeConsent } from './governance';
 
 const statusText = {
@@ -190,6 +191,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [advisorDirty, setAdvisorDirty] = useState(false);
   const [showCognition, setShowCognition] = useState(false);
   const [showPlans, setShowPlans] = useState(false);
+  const [collabView, setCollabView] = useState<'members' | 'children' | null>(null);
   const [childModeActive, setChildModeActive] = useState(false);
   const [showGovernance, setShowGovernance] = useState(false);
   useEffect(() => {
@@ -320,6 +322,17 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
           onExpired={() => onSignOut('会话已失效，请重新登录。')}
           onExit={() => setShowPlans(false)}
         />
+      ) : collabView ? (
+        <FamilyCollabScreen
+          token={session.token}
+          initialView={collabView}
+          onExpired={() => onSignOut('会话已失效，请重新登录。')}
+          onChildSwitched={() => {
+            setLinkedConversation(undefined);
+            setProfileAttempt(previous => previous + 1);
+          }}
+          onExit={() => setCollabView(null)}
+        />
       ) : (
         <>
           <TabFadeView activeKey={tab}>
@@ -391,6 +404,21 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                           {profile?.background ? (
                             <Text numberOfLines={1} ellipsizeMode="tail" style={typography.meta}>{profile.background}</Text>
                           ) : null}
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setCollabView('children')}
+                        style={({ pressed }) => [styles.meRow, styles.meRowBorder, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileSky]}>
+                          <Ionicons name="people-outline" size={20} color={palette.skyInk} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>切换儿童档案与成员协作</Text>
+                          <Text style={typography.meta}>多儿童隔离与照顾者授权管理</Text>
                         </View>
                         <Ionicons name="chevron-forward" size={18} color={palette.muted} />
                       </Pressable>
