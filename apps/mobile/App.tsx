@@ -13,6 +13,7 @@ import type { Conversation } from './advisor';
 import { DiaryScreen } from './DiaryScreen';
 import { CognitionScreen } from './CognitionScreen';
 import { GrowthScreen } from './GrowthScreen';
+import { PlansScreen } from './PlansScreen';
 import { deleteAccount, revokeConsent } from './governance';
 
 const statusText = {
@@ -186,6 +187,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [diaryDirty, setDiaryDirty] = useState(false);
   const [advisorDirty, setAdvisorDirty] = useState(false);
   const [showCognition, setShowCognition] = useState(false);
+  const [showPlans, setShowPlans] = useState(false);
   const [showGovernance, setShowGovernance] = useState(false);
   useEffect(() => {
     let active = true;
@@ -309,6 +311,12 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         </>
       ) : showCognition ? (
         <CognitionScreen token={session.token} onExit={() => setShowCognition(false)} />
+      ) : showPlans ? (
+        <PlansScreen
+          token={session.token}
+          onExpired={() => onSignOut('会话已失效，请重新登录。')}
+          onExit={() => setShowPlans(false)}
+        />
       ) : (
         <>
           <TabFadeView activeKey={tab}>
@@ -330,6 +338,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 token={session.token}
                 onExpired={() => onSignOut('会话已失效，请重新登录。')}
                 onOpenCognition={() => setShowCognition(true)}
+                onOpenPlans={() => setShowPlans(true)}
               />
             )}
             {tab === 'profile' && (() => {
