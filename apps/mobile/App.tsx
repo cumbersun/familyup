@@ -12,6 +12,7 @@ import { AdvisorScreen } from './AdvisorScreen';
 import type { Conversation } from './advisor';
 import { DiaryScreen } from './DiaryScreen';
 import { CognitionScreen } from './CognitionScreen';
+import { GrowthScreen } from './GrowthScreen';
 import { deleteAccount, revokeConsent } from './governance';
 
 const statusText = {
@@ -74,6 +75,7 @@ function HealthScreen() {
 const tabs = [
   { id: 'advisor', label: '顾问', icon: 'chatbubble-ellipses-outline', activeIcon: 'chatbubble-ellipses' },
   { id: 'journal', label: '日记', icon: 'book-outline', activeIcon: 'book' },
+  { id: 'growth', label: '成长', icon: 'sparkles-outline', activeIcon: 'sparkles' },
   { id: 'profile', label: '我的', icon: 'person-outline', activeIcon: 'person' },
 ] as const;
 
@@ -322,6 +324,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                   onExit={() => { setLinkedConversation(undefined); setTab('advisor'); }}
                   onContinue={conversation => { setLinkedConversation(conversation); setTab('advisor'); }} />
               </View>
+            )}
+            {tab === 'growth' && (
+              <GrowthScreen
+                token={session.token}
+                onExpired={() => onSignOut('会话已失效，请重新登录。')}
+                onOpenCognition={() => setShowCognition(true)}
+              />
             )}
             {tab === 'profile' && (() => {
               const profile = profileState.profile;
