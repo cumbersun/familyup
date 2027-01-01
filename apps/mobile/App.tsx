@@ -14,6 +14,7 @@ import { DiaryScreen } from './DiaryScreen';
 import { CognitionScreen } from './CognitionScreen';
 import { GrowthScreen } from './GrowthScreen';
 import { PlansScreen } from './PlansScreen';
+import { CompanionScreen } from './CompanionScreen';
 import { deleteAccount, revokeConsent } from './governance';
 
 const statusText = {
@@ -77,6 +78,7 @@ const tabs = [
   { id: 'advisor', label: '顾问', icon: 'chatbubble-ellipses-outline', activeIcon: 'chatbubble-ellipses' },
   { id: 'journal', label: '日记', icon: 'book-outline', activeIcon: 'book' },
   { id: 'growth', label: '成长', icon: 'sparkles-outline', activeIcon: 'sparkles' },
+  { id: 'companion', label: '伙伴', icon: 'happy-outline', activeIcon: 'happy' },
   { id: 'profile', label: '我的', icon: 'person-outline', activeIcon: 'person' },
 ] as const;
 
@@ -188,6 +190,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [advisorDirty, setAdvisorDirty] = useState(false);
   const [showCognition, setShowCognition] = useState(false);
   const [showPlans, setShowPlans] = useState(false);
+  const [childModeActive, setChildModeActive] = useState(false);
   const [showGovernance, setShowGovernance] = useState(false);
   useEffect(() => {
     let active = true;
@@ -341,6 +344,14 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 onOpenPlans={() => setShowPlans(true)}
               />
             )}
+            {tab === 'companion' && (
+              <CompanionScreen
+                token={session.token}
+                childName={profileState.profile?.childNickname}
+                onExpired={() => onSignOut('会话已失效，请重新登录。')}
+                onChildModeChange={setChildModeActive}
+              />
+            )}
             {tab === 'profile' && (() => {
               const profile = profileState.profile;
               const ageText = profile
@@ -426,7 +437,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
               );
             })()}
           </TabFadeView>
-          <View style={styles.tabBar}>
+          {!childModeActive && <View style={styles.tabBar}>
             {tabs.map(item => {
               const selected = tab === item.id;
               return (
@@ -453,7 +464,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                 </Pressable>
               );
             })}
-          </View>
+          </View>}
         </>
       )}
     </SafeAreaView>
