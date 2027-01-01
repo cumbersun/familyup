@@ -17,7 +17,11 @@
 | 04 | [结构化事件与家庭认知](04-events-and-cognition.md) | PRD F04, F05 / RFC §5–6 | M | 已落地（事件提取去重、单文档认知、即时纠错） | `/family/cognition*`, `CognitionScreen.tsx`, `worker` |
 | 05 | [科学知识检索与引用校验](05-science-knowledge.md) | PRD F06 / RFC §8 / TD-001 | M | 检索工具与校验已落地；运行时已批准知识库待发布 | `internal/knowledge`, `science.go`, `knowledge/science/` |
 | 06 | [安全护栏、隐私与数据治理](06-safety-privacy-governance.md) | PRD F07 / RFC §10 | M | 已落地（风险分流、撤权/删号账本、权利请求） | `/sources/:id/safety`, `/family/consent/revoke`, `RightsRequests.tsx` |
-| 07 | [后续候选模块（L1/L2/P）](07-future-roadmap.md) | PRD F08–F13 / RFC §13 | L1 / L2 / P | 仅需求契约，未进入代码实现 | 待专项评审后立项 |
+| 07 | [成长档案与实践计划](07-growth-archive-plans.md) | PRD F08（PG-17–24） | L1 | 完整 PRD 设计 + 原型 v2 交互实现；生产代码待 G2 后立项 | `docs/家庭成长原型-v2` 底部「成长」Tab |
+| 08 | [儿童 AI 小伙伴](08-child-companion.md) | PRD F09（PG-25–33） | L2 | 完整 PRD 设计 + 原型 v2 交互实现；禁止真实儿童访问，待专项安全评审 | `docs/家庭成长原型-v2` 底部「伙伴」Tab |
+| 09 | [家庭多成员与多儿童协作](09-family-collab.md) | PRD F10（PG-35–38） | P | 完整 PRD 设计 + 原型 v2 交互实现；待权限与监护核验评审 | `docs/家庭成长原型-v2`「我的 → 家庭成员/切换儿童」 |
+| 10 | [消息提醒、会员商业化与扩展设置](10-reminders-commerce-settings.md) | PRD F11–F13（PG-39–44, 51） | P | 完整 PRD 设计 + 原型 v2 交互实现；待商业与合规评审 | `docs/家庭成长原型-v2`「我的 → 消息/会员/偏好」 |
+| — | [后续演进总览（历史索引）](07-future-roadmap.md) | PRD F08–F13 总览 | L1 / L2 / P | 阶段放行总门槛汇总，具体细则见 07–10 | [WBS-DESIGN-PROTOTYPE.md](../WBS-DESIGN-PROTOTYPE.md) |
 
 ---
 
