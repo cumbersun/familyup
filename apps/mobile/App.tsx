@@ -16,6 +16,7 @@ import { GrowthScreen } from './GrowthScreen';
 import { PlansScreen } from './PlansScreen';
 import { CompanionScreen } from './CompanionScreen';
 import { FamilyCollabScreen } from './FamilyCollabScreen';
+import { SettingsCommerceScreen, type SettingsSubView } from './SettingsCommerceScreen';
 import { deleteAccount, revokeConsent } from './governance';
 
 const statusText = {
@@ -192,6 +193,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
   const [showCognition, setShowCognition] = useState(false);
   const [showPlans, setShowPlans] = useState(false);
   const [collabView, setCollabView] = useState<'members' | 'children' | null>(null);
+  const [settingsView, setSettingsView] = useState<SettingsSubView | null>(null);
   const [childModeActive, setChildModeActive] = useState(false);
   const [showGovernance, setShowGovernance] = useState(false);
   useEffect(() => {
@@ -219,6 +221,18 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
         setShowGovernance(false);
         return true;
       }
+      if (collabView) {
+        setCollabView(null);
+        return true;
+      }
+      if (settingsView) {
+        setSettingsView(null);
+        return true;
+      }
+      if (showPlans) {
+        setShowPlans(false);
+        return true;
+      }
       if (editing || setupRequired || showCognition) return false;
       if (tab === 'profile') {
         setTab('advisor');
@@ -227,7 +241,7 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
       return false;
     });
     return () => subscription.remove();
-  }, [editing, setupRequired, showCognition, showGovernance, tab]);
+  }, [editing, setupRequired, showCognition, showGovernance, collabView, settingsView, showPlans, tab]);
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -332,6 +346,13 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
             setProfileAttempt(previous => previous + 1);
           }}
           onExit={() => setCollabView(null)}
+        />
+      ) : settingsView ? (
+        <SettingsCommerceScreen
+          token={session.token}
+          initialView={settingsView}
+          onExpired={() => onSignOut('会话已失效，请重新登录。')}
+          onExit={() => setSettingsView(null)}
         />
       ) : (
         <>
@@ -448,6 +469,51 @@ function PageFrame({ session, onSignOut }: { session: Session; onSignOut: (messa
                         </View>
                         <View style={styles.meRowBody}>
                           <Text style={styles.meRowTitle}>隐私与数据管理</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setSettingsView('inbox')}
+                        style={({ pressed }) => [styles.meRow, styles.meRowBorder, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileSage]}>
+                          <Ionicons name="notifications-outline" size={20} color={palette.primary} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>消息与提醒</Text>
+                          <Text style={typography.meta}>锁屏脱敏 · 推送默认关闭</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setSettingsView('commerce')}
+                        style={({ pressed }) => [styles.meRow, styles.meRowBorder, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileClay]}>
+                          <Ionicons name="ribbon-outline" size={20} color={palette.clay} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>会员与订阅</Text>
+                          <Text style={typography.meta}>基础安全与数据权利永不收费</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={palette.muted} />
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setSettingsView('prefs')}
+                        style={({ pressed }) => [styles.meRow, styles.meRowBorder, pressed && styles.rowPressed]}
+                      >
+                        <View style={[styles.meTile, styles.meTileSky]}>
+                          <Ionicons name="options-outline" size={20} color={palette.skyInk} />
+                        </View>
+                        <View style={styles.meRowBody}>
+                          <Text style={styles.meRowTitle}>偏好设置</Text>
+                          <Text style={typography.meta}>字号与减少动态效果</Text>
                         </View>
                         <Ionicons name="chevron-forward" size={18} color={palette.muted} />
                       </Pressable>
